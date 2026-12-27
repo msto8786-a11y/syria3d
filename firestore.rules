@@ -5,12 +5,15 @@ rules_version = '2';
 //   announcementText (optional string <= 250), officialInstagram (string <= 80),
 //   adContactWhatsapp (string <= 40), adPackagePriceUsd (int 1..10000),
 //   defaultTimeOfDay ('day'|'sunset'|'night'), hiddenSeedIds (optional list <= 100),
-//   governorateSubtitles (optional map <= 20), neighborhoodNames (optional map <= 100), updatedAt (timestamp)
+//   governorateSubtitles (optional map of 8 governorates -> string <= 200),
+//   neighborhoodNames (optional map <= 100), updatedAt (timestamp)
 // - Collection houses (ID: alphanumeric/_/- <= 128): ownerUid (string == request.auth.uid, immutable),
 //   instagramHandle (string matching ^@[a-zA-Z0-9._]{2,40}$, immutable for owners), governorateId (enum),
 //   neighborhoodId (string <= 64), style (enum), accentColor (string 3..16), floors (int 1..4),
 //   plotIndex (int 0..5000), welcomeNote (optional string <= 200), followerConfirmed (bool, immutable for owners),
 //   isPublic (bool), createdAt (timestamp, immutable), updatedAt (timestamp)
+// - Subcollection houseInteractions/{houseId}/salams/{userId}: houseId (string == parent houseId),
+//   userId (string == request.auth.uid == docId), createdAt (timestamp == request.time) — zero PII
 // - Collection businesses (ID: alphanumeric/_/- <= 128): ownerUid (string, immutable), name (string 2..80),
 //   category (enum), governorateId (enum), neighborhoodId (string <= 64), instagramHandle (string <= 60),
 //   whatsapp (string 6..32), description (string 5..400), logoDataUrl (optional string <= 180000),
@@ -27,10 +30,12 @@ rules_version = '2';
 // - houses -> get/list: public where isPublic == true or owner or admin; create: signed-in user (ownerUid == request.auth.uid);
 //   update: admin (ownerUid & createdAt immutable) or owner (ownerUid, createdAt, followerConfirmed, instagramHandle immutable);
 //   delete: owner or admin
+// - houseInteractions/{houseId}/salams/{userId} -> get/list: public for public houses (or admin);
+//   create: signed-in user on public house with docId == userId == request.auth.uid; update: deny; delete: owner or admin
 // - businesses -> get/list: public where isPublic == true or admin; create/update/delete: admin only
 // - businessOrders -> get/list/create/delete: admin only; update: deny
-// - adStats -> get: public (single doc, null-safe); list/create/delete: admin only;
-//   update: admin (reset/manage) or signed-in user incrementing exactly one counter by +1 on an existing business
+// - adStats -> get: public for public businesses (null-safe) or admin; list/create/delete: admin only;
+//   update: admin (reset/manage) or signed-in user incrementing exactly one counter by +1 on a public active business
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -88,6 +93,32 @@ service cloud.firestore {
       return category in ['restaurant', 'cafe', 'shop', 'hotel'];
     }
 
+    function isValidGovSubtitleEntry(subtitles, govKey) {
+      return !(govKey in subtitles) || (subtitles[govKey] is string && subtitles[govKey].size() <= 200);
+    }
+
+    function isValidGovSubtitles(subtitles) {
+      return subtitles is map &&
+        subtitles.keys().hasOnly([
+          'damascus',
+          'rif-dimashq',
+          'aleppo',
+          'homs',
+          'hama',
+          'idlib',
+          'tartus',
+          'latakia'
+        ]) &&
+        isValidGovSubtitleEntry(subtitles, 'damascus') &&
+        isValidGovSubtitleEntry(subtitles, 'rif-dimashq') &&
+        isValidGovSubtitleEntry(subtitles, 'aleppo') &&
+        isValidGovSubtitleEntry(subtitles, 'homs') &&
+        isValidGovSubtitleEntry(subtitles, 'hama') &&
+        isValidGovSubtitleEntry(subtitles, 'idlib') &&
+        isValidGovSubtitleEntry(subtitles, 'tartus') &&
+        isValidGovSubtitleEntry(subtitles, 'latakia');
+    }
+
     function isValidHouse(data) {
       return data.keys().hasAll([
           'ownerUid', 'instagramHandle', 'governorateId', 'neighborhoodId',
@@ -115,6 +146,30 @@ service cloud.firestore {
         data.isPublic is bool &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidHouseSalam(data) {
+      return data.keys().hasAll(['houseId', 'userId', 'createdAt']) &&
+        data.keys().hasOnly(['houseId', 'userId', 'createdAt']) &&
+        isValidId(data.houseId) &&
+        isValidId(data.userId) &&
+        data.createdAt is timestamp;
+    }
+
+    function isPublicHouse(houseId) {
+      return exists(/databases/$(database)/documents/houses/$(houseId)) &&
+        get(/databases/$(database)/documents/houses/$(houseId)).data.get('isPublic', false) == true;
+    }
+
+    function isPublicBusiness(businessId) {
+      return exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        get(/databases/$(database)/documents/businesses/$(businessId)).data.get('isPublic', false) == true;
+    }
+
+    function isPublicActiveBusiness(businessId) {
+      return exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        get(/databases/$(database)/documents/businesses/$(businessId)).data.get('isPublic', false) == true &&
+        get(/databases/$(database)/documents/businesses/$(businessId)).data.get('isActive', false) == true;
     }
 
     function isValidBusiness(data) {
@@ -187,7 +242,7 @@ service cloud.firestore {
           data.hiddenSeedIds.size() <= 100 &&
           (data.hiddenSeedIds.size() == 0 || (data.hiddenSeedIds[0] is string && data.hiddenSeedIds[0].size() <= 128))
         )) &&
-        (!('governorateSubtitles' in data) || (data.governorateSubtitles is map && data.governorateSubtitles.size() <= 20)) &&
+        (!('governorateSubtitles' in data) || isValidGovSubtitles(data.governorateSubtitles)) &&
         (!('neighborhoodNames' in data) || (data.neighborhoodNames is map && data.neighborhoodNames.size() <= 100)) &&
         data.updatedAt is timestamp;
     }
@@ -272,6 +327,26 @@ service cloud.firestore {
         );
     }
 
+    // Per-user authenticated neighbor greetings ("Say Salam") on public houses
+    match /houseInteractions/{houseId}/salams/{userId} {
+      allow get, list: if isValidId(houseId) && (isAdmin() || isPublicHouse(houseId));
+      allow create: if isAuthenticated() &&
+        isValidId(houseId) &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isPublicHouse(houseId) &&
+        isValidHouseSalam(incoming()) &&
+        incoming().houseId == houseId &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(houseId) &&
+        isValidId(userId) && (
+          isAdmin() ||
+          (isAuthenticated() && request.auth.uid == userId)
+        );
+    }
+
     // Public commercial venues (Admin-only creation, edit, and deletion)
     match /businesses/{businessId} {
       allow get: if isValidId(businessId) && (
@@ -296,12 +371,12 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(businessId);
     }
 
-    // Commercial Ad Performance Stats (null-safe public single-doc get; admin create/reset/delete; authenticated +1 counter increment)
+    // Commercial Ad Performance Stats (public get for public venues; admin create/reset/delete; authenticated +1 counter increment on active public venues)
     match /adStats/{businessId} {
       allow get: if isValidId(businessId) && (
         isAdmin() ||
         resource == null ||
-        resource.data.get('businessId', '') == businessId
+        (resource.data.get('businessId', '') == businessId && isPublicBusiness(businessId))
       );
       allow list: if isAdmin();
       allow create: if isAdmin() &&
@@ -320,7 +395,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isAuthenticated() &&
-            exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+            isPublicActiveBusiness(businessId) &&
             isSingleAdCounterIncrement()
           )
         );

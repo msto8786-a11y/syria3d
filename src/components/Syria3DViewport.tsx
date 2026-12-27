@@ -42,6 +42,26 @@ export interface NearbyEntityHint {
   label: string;
 }
 
+export interface MiniMapMarker {
+  id: string;
+  kind: 'house' | 'business';
+  label: string;
+  x: number;
+  z: number;
+}
+
+export interface MiniMapLayout {
+  halfSpan: number;
+  markers: MiniMapMarker[];
+}
+
+export interface PlayerPose {
+  x: number;
+  z: number;
+  yaw: number;
+  walking: boolean;
+}
+
 interface Syria3DViewportProps {
   sceneMode: SceneMode;
   activeGovId: GovernorateId;
@@ -61,6 +81,8 @@ interface Syria3DViewportProps {
   onSelectHouse: (house: HouseRecord) => void;
   onSelectBusiness: (biz: BusinessRecord) => void;
   onNearbyChange?: (nearby: NearbyEntityHint | null) => void;
+  onMiniMapLayoutChange?: (layout: MiniMapLayout | null) => void;
+  playerPoseRef?: React.MutableRefObject<PlayerPose>;
   walkJoystickRef: React.MutableRefObject<{ forward: number; right: number }>;
 }
 
@@ -266,6 +288,8 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   onSelectHouse,
   onSelectBusiness,
   onNearbyChange,
+  onMiniMapLayoutChange,
+  playerPoseRef,
   walkJoystickRef,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -289,6 +313,8 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     onSelectHouse,
     onSelectBusiness,
     onNearbyChange,
+    onMiniMapLayoutChange,
+    playerPoseRef,
   });
   propsRef.current = {
     sceneMode,
@@ -306,6 +332,8 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     onSelectHouse,
     onSelectBusiness,
     onNearbyChange,
+    onMiniMapLayoutChange,
+    playerPoseRef,
   };
 
   const engineRef = useRef<{
@@ -672,6 +700,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
 
       if (mode === 'map') {
         setLoadingScene(false);
+        propsRef.current.onMiniMapLayoutChange?.(null);
         humanHandle.root.visible = false;
         mapHandle = buildSyriaMapScene(hList, bList, maxAnisotropy, govSubs || {});
         scene.add(mapHandle.group);
@@ -706,6 +735,33 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
         hoodHandle = cachedNeighborhoodBuilder.buildNeighborhoodScene(govId, hoodId, hList, bList, tod, maxAnisotropy);
         scene.add(hoodHandle.group);
         activeRaycastTargets = hoodHandle.raycastTargets;
+        const markers: MiniMapMarker[] = [];
+        for (const biz of bList) {
+          if (biz.governorateId === govId && biz.neighborhoodId === hoodId) {
+            const tr = hoodHandle.plotTransforms.get(biz.id);
+            if (tr) {
+              markers.push({ id: biz.id, kind: 'business', label: biz.name, x: tr.pos.x, z: tr.pos.z });
+            }
+          }
+        }
+        for (const house of hList) {
+          if (house.governorateId === govId && house.neighborhoodId === hoodId) {
+            const tr = hoodHandle.plotTransforms.get(house.id);
+            if (tr) {
+              markers.push({
+                id: house.id,
+                kind: 'house',
+                label: house.instagramHandle,
+                x: tr.pos.x,
+                z: tr.pos.z,
+              });
+            }
+          }
+        }
+        propsRef.current.onMiniMapLayoutChange?.({
+          halfSpan: hoodHandle.walkHalfSpan,
+          markers,
+        });
         controls.maxDistance = Math.max(175, hoodHandle.walkHalfSpan + 95);
         controls.minDistance = 6;
         if (walking) {
@@ -747,6 +803,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
           }
         }
       } else if (mode === 'interior' && target) {
+        propsRef.current.onMiniMapLayoutChange?.(null);
         if (!cachedNeighborhoodBuilder) {
           lastDataSignature = '';
           lastWorldKey = '';
@@ -1471,6 +1528,15 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
           }
         }
         controls.update();
+      }
+
+      const poseRef = propsRef.current.playerPoseRef;
+      if (poseRef) {
+        const isHoodWalk = propsRef.current.sceneMode === 'neighborhood' && propsRef.current.walkMode && humanHandle.root.visible;
+        poseRef.current.x = isHoodWalk ? humanHandle.root.position.x : controls.target.x;
+        poseRef.current.z = isHoodWalk ? humanHandle.root.position.z : controls.target.z;
+        poseRef.current.yaw = smoothYaw;
+        poseRef.current.walking = isHoodWalk;
       }
 
       renderer.render(scene, camera);

@@ -11,6 +11,7 @@ import {
   Moon,
   RotateCcw,
   Search,
+  Share2,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -62,7 +63,10 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   Syria3DViewport,
+  type MiniMapLayout,
+  type MiniMapMarker,
   type NearbyEntityHint,
+  type PlayerPose,
   type SceneMode,
   type SelectedInteriorTarget,
 } from './components/Syria3DViewport';
@@ -84,9 +88,43 @@ const DirectoryModal = lazy(() =>
 const AdminPortalPage = lazy(() =>
   import('./components/AdminPortalPage').then((m) => ({ default: m.AdminPortalPage })),
 );
+const NeighborhoodMiniMap = lazy(() =>
+  import('./components/NeighborhoodMiniMap').then((m) => ({ default: m.NeighborhoodMiniMap })),
+);
 
 const USER_HOUSE_CACHE_KEY = 'syria3d_user_house_cache';
 const LITE_MODE_STORAGE_KEY = 'syria3d_lite_mode';
+
+interface InitialDeepLink {
+  govId: GovernorateId;
+  hoodId: string;
+  entityId: string | null;
+  kind: 'house' | 'business' | null;
+}
+
+function parseInitialDeepLink(): InitialDeepLink | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const govParam = params.get('gov');
+    if (!govParam) return null;
+    const gov = GOVERNORATES.find((g) => g.id === govParam);
+    if (!gov) return null;
+    const hoodParam = params.get('hood');
+    const hood = gov.neighborhoods.find((n) => n.id === hoodParam) || gov.neighborhoods[0];
+    const entityParam = params.get('entity')?.trim() || null;
+    const kindParam = params.get('kind');
+    const kind = kindParam === 'house' || kindParam === 'business' ? kindParam : null;
+    return {
+      govId: gov.id,
+      hoodId: hood.id,
+      entityId: entityParam,
+      kind,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function detectInitialLiteMode(): boolean {
   try {
@@ -148,8 +186,10 @@ function isAdminPath(pathname: string): boolean {
 }
 
 function MainApp() {
+  const initialDeepLink = useMemo(() => parseInitialDeepLink(), []);
+  const deepLinkOpenedRef = useRef(false);
+
   const [isAdminRoute, setIsAdminRoute] = useState(() => isAdminPath(window.location.pathname));
-  const [adminServerToken, setAdminServerToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
   const [dbHouses, setDbHouses] = useState<HouseRecord[]>([]);
@@ -158,16 +198,25 @@ function MainApp() {
   const [adStats, setAdStats] = useState<Record<string, AdStatsRecord>>({});
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  // First screen is ALWAYS the 3D Syrian Map
-  const [sceneMode, setSceneMode] = useState<SceneMode>('map');
-  const [activeGovId, setActiveGovId] = useState<GovernorateId>('damascus');
-  const [activeNeighborhoodId, setActiveNeighborhoodId] = useState<string>('damascus-bab-touma');
+  // First screen is the 3D Syrian Map unless opened via a direct deep link
+  const [sceneMode, setSceneMode] = useState<SceneMode>(() =>
+    initialDeepLink ? 'neighborhood' : 'map',
+  );
+  const [activeGovId, setActiveGovId] = useState<GovernorateId>(
+    () => initialDeepLink?.govId ?? 'damascus',
+  );
+  const [activeNeighborhoodId, setActiveNeighborhoodId] = useState<string>(
+    () => initialDeepLink?.hoodId ?? 'damascus-bab-touma',
+  );
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
   const [walkMode, setWalkMode] = useState(true);
   const [interiorTarget, setInteriorTarget] = useState<SelectedInteriorTarget | null>(null);
-  const [focusEntityId, setFocusEntityId] = useState<string | null>(null);
+  const [focusEntityId, setFocusEntityId] = useState<string | null>(
+    () => initialDeepLink?.entityId ?? null,
+  );
   const [topMenuOpen, setTopMenuOpen] = useState(false);
   const [nearbyEntity, setNearbyEntity] = useState<NearbyEntityHint | null>(null);
+  const [miniMapLayout, setMiniMapLayout] = useState<MiniMapLayout | null>(null);
   const [soundMuted, setSoundMuted] = useState(false);
   const [liteMode, setLiteMode] = useState<boolean>(() => detectInitialLiteMode());
   const [isOffline, setIsOffline] = useState<boolean>(() =>
@@ -192,8 +241,9 @@ function MainApp() {
   >(null);
 
   const walkJoystickRef = useRef({ forward: 0, right: 0 });
-  const isFirebaseAdmin = isAdminUser(user);
-  const isAdminSessionActive = isAdminRoute && Boolean(adminServerToken) && isFirebaseAdmin;
+  const playerPoseRef = useRef<PlayerPose>({ x: 0, z: 0, yaw: 0, walking: false });
+  const isFirebaseAdmin = isAdminUser(user) && Boolean(user?.emailVerified);
+  const isAdminSessionActive = isAdminRoute && isFirebaseAdmin;
   const shouldLoadCommunityData =
     sceneMode !== 'map' || directoryState.open || isAdminRoute || showHouseForm;
 
@@ -329,6 +379,82 @@ function MainApp() {
   );
   const activeNeighborhoodLabel =
     siteConfig.neighborhoodNames[activeNeighborhood.id] || activeNeighborhood.name;
+
+  const handleShareEntity = useCallback(
+    async (
+      kind: 'house' | 'business',
+      govId: GovernorateId,
+      neighborhoodId: string,
+      id: string,
+      title: string,
+    ) => {
+      const shareUrl = `${window.location.origin}/?gov=${encodeURIComponent(govId)}&hood=${encodeURIComponent(neighborhoodId)}&kind=${kind}&entity=${encodeURIComponent(id)}`;
+      try {
+        if (navigator.share) {
+          await navigator.share({
+            title: `${title} · ${siteConfig.siteTitle}`,
+            text: `تعال زور ${title} في سوريا 3D!`,
+            url: shareUrl,
+          });
+          return;
+        }
+      } catch {
+        // Fallback to clipboard if user cancels or share API unavailable
+      }
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        showToast('تم نسخ الرابط المباشر! شاركه مع أصدقائك على واتساب وإنستغرام.');
+      } catch {
+        showToast(shareUrl);
+      }
+    },
+    [siteConfig.siteTitle, showToast],
+  );
+
+  // Auto-open deep-linked house or business once its data arrives
+  useEffect(() => {
+    if (!initialDeepLink?.entityId || deepLinkOpenedRef.current) return;
+    const targetId = initialDeepLink.entityId;
+    if (initialDeepLink.kind !== 'business') {
+      const matchedHouse = houses.find((h) => h.id === targetId);
+      if (matchedHouse) {
+        deepLinkOpenedRef.current = true;
+        setActiveGovId(matchedHouse.governorateId);
+        setActiveNeighborhoodId(matchedHouse.neighborhoodId);
+        setFocusEntityId(matchedHouse.id);
+        setSelectedEntity({ kind: 'house', data: matchedHouse });
+        return;
+      }
+    }
+    if (initialDeepLink.kind !== 'house') {
+      const matchedBiz = businesses.find((b) => b.id === targetId);
+      if (matchedBiz) {
+        deepLinkOpenedRef.current = true;
+        setActiveGovId(matchedBiz.governorateId);
+        setActiveNeighborhoodId(matchedBiz.neighborhoodId);
+        setFocusEntityId(matchedBiz.id);
+        setSelectedEntity({ kind: 'business', data: matchedBiz });
+      }
+    }
+  }, [initialDeepLink, houses, businesses]);
+
+  const handleSelectMiniMapMarker = useCallback(
+    (marker: MiniMapMarker) => {
+      soundEngine.playUiClick();
+      setFocusEntityId(marker.id);
+      if (marker.kind === 'house') {
+        const found = houses.find((h) => h.id === marker.id);
+        if (found) setSelectedEntity({ kind: 'house', data: found });
+      } else {
+        const found = businesses.find((b) => b.id === marker.id);
+        if (found) {
+          setSelectedEntity({ kind: 'business', data: found });
+          void trackBusinessAdEvent(found.id, 'view');
+        }
+      }
+    },
+    [houses, businesses],
+  );
 
   const handleSelectGovernorate = useCallback(
     (govId: GovernorateId) => {
@@ -548,7 +674,6 @@ function MainApp() {
             orders={orders}
             adStats={adStats}
             onExitPortal={exitAdminPortal}
-            onAuthTokenChange={setAdminServerToken}
             onSaveSiteConfig={saveSiteConfig}
             onOpenAddBusiness={() => setShowCommercialModal(true)}
             onUpdateHouse={updateHouseAdmin}
@@ -595,8 +720,23 @@ function MainApp() {
         onSelectHouse={(h) => setSelectedEntity({ kind: 'house', data: h })}
         onSelectBusiness={handleOpenBusiness}
         onNearbyChange={setNearbyEntity}
+        onMiniMapLayoutChange={setMiniMapLayout}
+        playerPoseRef={playerPoseRef}
         walkJoystickRef={walkJoystickRef}
       />
+
+      {/* Live Interactive Mini-Map inside Neighborhood */}
+      {sceneMode === 'neighborhood' && miniMapLayout && (
+        <Suspense fallback={null}>
+          <NeighborhoodMiniMap
+            layout={miniMapLayout}
+            playerPoseRef={playerPoseRef}
+            neighborhoodLabel={activeNeighborhoodLabel}
+            liteMode={liteMode}
+            onSelectMarker={handleSelectMiniMapMarker}
+          />
+        </Suspense>
+      )}
 
       {/* Responsive Top Bar — Hidden completely on the 3D Syria Map landing screen */}
       {sceneMode !== 'map' && (
@@ -658,16 +798,34 @@ function MainApp() {
               الدليل التجاري
             </button>
             {cachedHouse && (
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playWhoosh();
-                  handleSelectGovernorate(cachedHouse.governorateId);
-                }}
-                className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 text-amber-300"
-              >
-                العودة لبيتي
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playWhoosh();
+                    handleSelectGovernorate(cachedHouse.governorateId);
+                  }}
+                  className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 text-amber-300"
+                >
+                  العودة لبيتي
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleShareEntity(
+                      'house',
+                      cachedHouse.governorateId,
+                      cachedHouse.neighborhoodId,
+                      cachedHouse.id,
+                      `بيت ${cachedHouse.instagramHandle}`,
+                    );
+                  }}
+                  className="flex items-center gap-1 hover:text-emerald-200 transition-colors whitespace-nowrap shrink-0 text-emerald-300"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  <span>شارك رابط بيتي</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -946,17 +1104,36 @@ function MainApp() {
               </button>
 
               {cachedHouse && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleSelectGovernorate(cachedHouse.governorateId);
-                    setTopMenuOpen(false);
-                  }}
-                  className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
-                >
-                  <Home className="h-3.5 w-3.5" />
-                  الذهاب إلى بيتي
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectGovernorate(cachedHouse.governorateId);
+                      setTopMenuOpen(false);
+                    }}
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
+                  >
+                    <Home className="h-3.5 w-3.5" />
+                    الذهاب إلى بيتي
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopMenuOpen(false);
+                      void handleShareEntity(
+                        'house',
+                        cachedHouse.governorateId,
+                        cachedHouse.neighborhoodId,
+                        cachedHouse.id,
+                        `بيت ${cachedHouse.instagramHandle}`,
+                      );
+                    }}
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
+                  >
+                    <Share2 className="h-3.5 w-3.5" />
+                    شارك رابط بيتي
+                  </button>
+                </>
               )}
             </div>
 
@@ -1199,9 +1376,11 @@ function MainApp() {
         {selectedEntity && (
           <EntityInspectorModal
             selected={selectedEntity}
-            user={isAdminSessionActive ? user : null}
+            user={user}
+            liteMode={liteMode}
             onClose={() => setSelectedEntity(null)}
             onEnterInterior={handleEnterInterior}
+            onShareEntity={handleShareEntity}
             onTrackBusinessAction={(bizId, metric) => {
               void trackBusinessAdEvent(bizId, metric);
             }}

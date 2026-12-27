@@ -764,6 +764,84 @@ export async function resetBusinessAdStats(businessId: string): Promise<void> {
   }
 }
 
+export interface HouseSalamSummary {
+  count: number;
+  hasSaidSalam: boolean;
+}
+
+export function subscribeHouseSalams(
+  houseId: string,
+  currentUid: string | null,
+  onData: (summary: HouseSalamSummary) => void,
+  options?: { liteMode?: boolean },
+): Unsubscribe {
+  const safeId = houseId.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
+  const empty: HouseSalamSummary = { count: 0, hasSaidSalam: false };
+  if (!safeId) {
+    onData(empty);
+    return () => {};
+  }
+  const colRef = collection(db, 'houseInteractions', safeId, 'salams');
+  if (options?.liteMode) {
+    let active = true;
+    void getDocs(colRef)
+      .then((snap) => {
+        if (!active) return;
+        onData({
+          count: snap.size,
+          hasSaidSalam: Boolean(currentUid && snap.docs.some((d) => d.id === currentUid)),
+        });
+      })
+      .catch(() => {
+        if (active) onData(empty);
+      });
+    return () => {
+      active = false;
+    };
+  }
+  return onSnapshot(
+    colRef,
+    (snap) => {
+      onData({
+        count: snap.size,
+        hasSaidSalam: Boolean(currentUid && snap.docs.some((d) => d.id === currentUid)),
+      });
+    },
+    () => {
+      onData(empty);
+    },
+  );
+}
+
+export async function toggleHouseSalam(houseId: string): Promise<{ saidSalam: boolean; uid: string }> {
+  const safeId = houseId.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
+  if (!safeId) {
+    throw new Error('معرّف البيت غير صالح');
+  }
+  let currentUser = auth.currentUser;
+  if (!currentUser) {
+    currentUser = await signInWithGoogleAdmin();
+  }
+  const uid = currentUser.uid;
+  const salamRef = doc(db, 'houseInteractions', safeId, 'salams', uid);
+  const path = `houseInteractions/${safeId}/salams/${uid}`;
+  try {
+    const existing = await getDoc(salamRef);
+    if (existing.exists()) {
+      await deleteDoc(salamRef);
+      return { saidSalam: false, uid };
+    }
+    await setDoc(salamRef, {
+      houseId: safeId,
+      userId: uid,
+      createdAt: serverTimestamp(),
+    });
+    return { saidSalam: true, uid };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export function compressImageToDataUrl(file: File, maxDim = 320, quality = 0.68): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

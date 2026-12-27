@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, DoorOpen, ExternalLink, Eye, MessageCircle, Trash2, X } from 'lucide-react';
+import {
+  BarChart3,
+  Check,
+  DoorOpen,
+  ExternalLink,
+  Eye,
+  Hand,
+  MessageCircle,
+  Share2,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   CATEGORY_LABELS,
@@ -9,9 +20,17 @@ import {
   type AdStatsRecord,
   type AdTrackMetric,
   type BusinessRecord,
+  type GovernorateId,
   type HouseRecord,
 } from '../data/syriaData';
-import { subscribeSingleAdStat } from '../services/firebase';
+import {
+  isAdminUser,
+  subscribeHouseSalams,
+  subscribeSingleAdStat,
+  toggleHouseSalam,
+  type HouseSalamSummary,
+} from '../services/firebase';
+import { soundEngine } from '../utils/soundEffects';
 
 interface EntityInspectorModalProps {
   selected:
@@ -19,24 +38,44 @@ interface EntityInspectorModalProps {
     | { kind: 'business'; data: BusinessRecord }
     | null;
   user: User | null;
+  liteMode?: boolean;
   onClose: () => void;
   onEnterInterior: (kind: 'house' | 'business', id: string) => void;
   onDeleteEntity: (kind: 'house' | 'business', id: string) => Promise<void>;
   onTrackBusinessAction?: (businessId: string, metric: AdTrackMetric) => void;
+  onShareEntity?: (
+    kind: 'house' | 'business',
+    govId: GovernorateId,
+    neighborhoodId: string,
+    id: string,
+    title: string,
+  ) => Promise<void>;
 }
 
 export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
   selected,
   user,
+  liteMode = false,
   onClose,
   onEnterInterior,
   onDeleteEntity,
   onTrackBusinessAction,
+  onShareEntity,
 }) => {
   const [busy, setBusy] = useState(false);
   const [adStat, setAdStat] = useState<AdStatsRecord | null>(null);
+  const [salamSummary, setSalamSummary] = useState<HouseSalamSummary>({ count: 0, hasSaidSalam: false });
+  const [salamBusy, setSalamBusy] = useState(false);
+  const [salamError, setSalamError] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const selectedBizId = selected?.kind === 'business' ? selected.data.id : null;
+  const selectedHouseId = selected?.kind === 'house' ? selected.data.id : null;
+
+  useEffect(() => {
+    setCopiedLink(false);
+    setSalamError(null);
+  }, [selectedBizId, selectedHouseId]);
 
   useEffect(() => {
     if (!selectedBizId) {
@@ -47,9 +86,20 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
     return () => unsub();
   }, [selectedBizId]);
 
+  useEffect(() => {
+    if (!selectedHouseId) {
+      setSalamSummary({ count: 0, hasSaidSalam: false });
+      return;
+    }
+    const unsub = subscribeHouseSalams(selectedHouseId, user?.uid ?? null, setSalamSummary, {
+      liteMode,
+    });
+    return () => unsub();
+  }, [selectedHouseId, user?.uid, liteMode]);
+
   if (!selected) return null;
 
-  const isAdmin = user?.email === 'hossam.mssto@gmail.com';
+  const isAdmin = isAdminUser(user);
   const canDelete = !selected.data.isSeed && isAdmin;
 
   const gov = getGovernorateById(selected.data.governorateId);
@@ -65,8 +115,45 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
     return `https://wa.me/${digits}`;
   };
 
+  const triggerShare = async (title: string) => {
+    soundEngine.playUiClick();
+    if (onShareEntity) {
+      await onShareEntity(
+        selected.kind,
+        selected.data.governorateId,
+        selected.data.neighborhoodId,
+        selected.data.id,
+        title,
+      );
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2600);
+    }
+  };
+
   if (selected.kind === 'house') {
     const house = selected.data;
+    const handleToggleSalam = async () => {
+      if (salamBusy) return;
+      setSalamBusy(true);
+      setSalamError(null);
+      try {
+        const res = await toggleHouseSalam(house.id);
+        soundEngine.playSuccessChime();
+        setSalamSummary((prev) => ({
+          count: Math.max(0, prev.count + (res.saidSalam ? (prev.hasSaidSalam ? 0 : 1) : prev.hasSaidSalam ? -1 : 0)),
+          hasSaidSalam: res.saidSalam,
+        }));
+      } catch (err) {
+        setSalamError(
+          err instanceof Error && !err.message.startsWith('{')
+            ? err.message
+            : 'تعذر إرسال السلام حالياً. سجّل الدخول بحساب Google ثم حاول مجدداً.',
+        );
+      } finally {
+        setSalamBusy(false);
+      }
+    };
+
     return (
       <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4" dir="rtl">
         <div className="relative max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-white/15 bg-[#121923] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-[#f5f2eb] shadow-2xl sm:rounded-2xl sm:p-6">
@@ -95,7 +182,42 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
             </div>
           )}
 
-          <div className="mt-5 flex flex-col gap-2.5">
+          {/* Neighbor Greeting ("Say Salam") & Share Row */}
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={salamBusy}
+              onClick={() => void handleToggleSalam()}
+              className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors disabled:opacity-50 ${
+                salamSummary.hasSaidSalam
+                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                  : 'border-amber-400/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+              }`}
+            >
+              <Hand className="h-4 w-4 shrink-0" />
+              <span>{salamSummary.hasSaidSalam ? 'تم السلام' : 'سلّم على الجار'}</span>
+              <span className="rounded-md bg-black/30 px-1.5 py-0.5 text-[11px] tabular-nums">
+                {salamSummary.count}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void triggerShare(`بيت ${house.instagramHandle} في ${gov.name}`)}
+              className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#1a2330] px-3 py-2 text-xs font-semibold text-white hover:border-amber-400/50 transition-colors"
+            >
+              {copiedLink ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4 text-amber-300" />}
+              <span>{copiedLink ? 'تم نسخ الرابط!' : 'شارك رابط البيت'}</span>
+            </button>
+          </div>
+
+          {salamError && (
+            <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-950/50 p-2 text-[11px] text-rose-200">
+              {salamError}
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-col gap-2.5">
             <button
               type="button"
               onClick={() => {
@@ -264,6 +386,15 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
           >
             <DoorOpen className="h-4 w-4" />
             ادخل {CATEGORY_LABELS[biz.category]} (تجول بالداخل 3D)
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void triggerShare(`${biz.name} في ${gov.name}`)}
+            className="mt-2.5 flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#1a2330] py-2.5 text-xs font-semibold text-slate-200 hover:border-amber-400/50 hover:text-white transition-colors"
+          >
+            {copiedLink ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4 text-amber-300" />}
+            <span>{copiedLink ? 'تم نسخ رابط المحل!' : 'شارك رابط المحل المباشر'}</span>
           </button>
 
           {canDelete && (

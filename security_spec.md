@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. Every `House` and `Business` document MUST belong to one of the 8 active Syrian governorates (`damascus`, `rif-dimashq`, `aleppo`, `homs`, `hama`, `idlib`, `tartus`, `latakia`).
-2. `Business` creation, editing, and deletion is strictly restricted to verified Admin (`hossam.mssto@gmail.com`) and requires an atomic `BusinessOrder` document (`existsAfter(/databases/$(database)/documents/businessOrders/$(businessId))`).
+2. `Business` creation, editing, and deletion is strictly restricted to verified Admin (`sereina1211@gmail.com`) via Firebase Google Sign-In and requires an atomic `BusinessOrder` document (`existsAfter(/databases/$(database)/documents/businessOrders/$(businessId))`).
 3. `createdAt` and `updatedAt` MUST match `request.time` on creation, and `createdAt` and `ownerUid` are immutable on updates.
 4. `BusinessOrder` contains contact phone info and is strictly readable only by verified Admin.
 5. `SiteConfig` (`/siteConfig/main`) is publicly readable via `get` and writable only by verified Admin.
