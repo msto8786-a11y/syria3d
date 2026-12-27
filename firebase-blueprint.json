@@ -1,0 +1,317 @@
+{
+  "entities": {
+    "House": {
+      "title": "House",
+      "description": "A follower's virtual 3D house placed inside a Syrian governorate and neighborhood.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "instagramHandle": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "pattern": "^@[a-zA-Z0-9._]{2,40}$"
+        },
+        "governorateId": {
+          "type": "string",
+          "enum": [
+            "damascus",
+            "rif-dimashq",
+            "aleppo",
+            "homs",
+            "hama",
+            "idlib",
+            "tartus",
+            "latakia"
+          ]
+        },
+        "neighborhoodId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "style": {
+          "type": "string",
+          "enum": ["damascene", "aleppine", "coastal", "modern"]
+        },
+        "accentColor": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "floors": {
+          "type": "number"
+        },
+        "plotIndex": {
+          "type": "number"
+        },
+        "welcomeNote": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "followerConfirmed": {
+          "type": "boolean"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "instagramHandle",
+        "governorateId",
+        "neighborhoodId",
+        "style",
+        "accentColor",
+        "floors",
+        "plotIndex",
+        "followerConfirmed",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "An admin-added $25 commercial 3D venue (restaurant, cafe, shop, or hotel) displayed as an interactive ad in a Syrian neighborhood.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["restaurant", "cafe", "shop", "hotel"]
+        },
+        "governorateId": {
+          "type": "string",
+          "enum": [
+            "damascus",
+            "rif-dimashq",
+            "aleppo",
+            "homs",
+            "hama",
+            "idlib",
+            "tartus",
+            "latakia"
+          ]
+        },
+        "neighborhoodId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "instagramHandle": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "whatsapp": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 400
+        },
+        "logoDataUrl": {
+          "type": "string",
+          "maxLength": 180000
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 280000
+        },
+        "accentColor": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "plotIndex": {
+          "type": "number"
+        },
+        "planAmountUsd": {
+          "type": "number"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "name",
+        "category",
+        "governorateId",
+        "neighborhoodId",
+        "instagramHandle",
+        "whatsapp",
+        "description",
+        "accentColor",
+        "plotIndex",
+        "planAmountUsd",
+        "isActive",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BusinessOrder": {
+      "title": "BusinessOrder",
+      "description": "Private billing record for an admin-registered $25 commercial subscription.",
+      "type": "object",
+      "properties": {
+        "businessId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "contactPhone": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "amountUsd": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["card", "shamcash", "zaincash"]
+        },
+        "cardLast4": {
+          "type": "string",
+          "maxLength": 4
+        },
+        "status": {
+          "type": "string",
+          "enum": ["paid"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "businessId",
+        "ownerUid",
+        "contactPhone",
+        "amountUsd",
+        "paymentMethod",
+        "status",
+        "createdAt"
+      ]
+    },
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Global site-wide configuration and text overrides managed by the Admin.",
+      "type": "object",
+      "properties": {
+        "siteTitle": { "type": "string", "maxLength": 60 },
+        "mapBannerText": { "type": "string", "maxLength": 200 },
+        "announcementText": { "type": "string", "maxLength": 250 },
+        "officialInstagram": { "type": "string", "maxLength": 80 },
+        "adContactWhatsapp": { "type": "string", "maxLength": 40 },
+        "adPackagePriceUsd": { "type": "number" },
+        "defaultTimeOfDay": { "type": "string", "enum": ["day", "sunset", "night"] },
+        "hiddenSeedIds": { "type": "array" },
+        "governorateSubtitles": { "type": "object" },
+        "neighborhoodNames": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "siteTitle",
+        "mapBannerText",
+        "officialInstagram",
+        "adContactWhatsapp",
+        "adPackagePriceUsd",
+        "defaultTimeOfDay",
+        "updatedAt"
+      ]
+    },
+    "AdStat": {
+      "title": "AdStat",
+      "description": "Real-time views, 3D storefront entries, and WhatsApp/Instagram click counters for a commercial ad.",
+      "type": "object",
+      "properties": {
+        "businessId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "viewsCount": { "type": "number" },
+        "entriesCount": { "type": "number" },
+        "whatsappClicks": { "type": "number" },
+        "instagramClicks": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "businessId",
+        "viewsCount",
+        "entriesCount",
+        "whatsappClicks",
+        "instagramClicks",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/houses/{houseId}": {
+      "schema": { "$ref": "#/entities/House" },
+      "description": "Public 3D follower houses across 8 Syrian governorates."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Public $25 commercial 3D storefronts added by Admin."
+    },
+    "/adStats/{businessId}": {
+      "schema": { "$ref": "#/entities/AdStat" },
+      "description": "Ad performance counters (views, 3D entries, WhatsApp & Instagram clicks) per commercial venue."
+    },
+    "/businessOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/BusinessOrder" },
+      "description": "Admin-only private billing receipts."
+    },
+    "/siteConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Publicly readable site configuration writable only by Admin."
+    },
+    "/admins/{userId}": {
+      "schema": "Admin",
+      "description": "Admin role lookup documents."
+    }
+  }
+}

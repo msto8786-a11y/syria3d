@@ -1,0 +1,304 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'hossam.mssto@gmail.com'
+      );
+    }
+
+    function isValidGovernorate(gov) {
+      return gov in [
+        'damascus',
+        'rif-dimashq',
+        'aleppo',
+        'homs',
+        'hama',
+        'idlib',
+        'tartus',
+        'latakia'
+      ];
+    }
+
+    function isValidHouseStyle(style) {
+      return style in ['damascene', 'aleppine', 'coastal', 'modern'];
+    }
+
+    function isValidBusinessCategory(category) {
+      return category in ['restaurant', 'cafe', 'shop', 'hotel'];
+    }
+
+    function isValidHouse(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'instagramHandle', 'governorateId', 'neighborhoodId',
+          'style', 'accentColor', 'floors', 'plotIndex',
+          'followerConfirmed', 'isPublic', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'instagramHandle', 'governorateId', 'neighborhoodId',
+          'style', 'accentColor', 'floors', 'plotIndex', 'welcomeNote',
+          'followerConfirmed', 'isPublic', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.instagramHandle is string &&
+        data.instagramHandle.size() >= 3 &&
+        data.instagramHandle.size() <= 60 &&
+        data.instagramHandle.matches('^@[a-zA-Z0-9._]{2,40}$') &&
+        isValidGovernorate(data.governorateId) &&
+        isValidId(data.neighborhoodId) && data.neighborhoodId.size() <= 64 &&
+        isValidHouseStyle(data.style) &&
+        data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 16 &&
+        data.floors is number && data.floors >= 1 && data.floors <= 4 &&
+        data.plotIndex is number && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
+        (!('welcomeNote' in data) || (data.welcomeNote is string && data.welcomeNote.size() <= 200)) &&
+        data.followerConfirmed is bool &&
+        data.isPublic is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBusiness(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'name', 'category', 'governorateId', 'neighborhoodId',
+          'instagramHandle', 'whatsapp', 'description', 'accentColor',
+          'plotIndex', 'planAmountUsd', 'isActive', 'isPublic', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'name', 'category', 'governorateId', 'neighborhoodId',
+          'instagramHandle', 'whatsapp', 'description', 'logoDataUrl', 'photoDataUrl',
+          'accentColor', 'plotIndex', 'planAmountUsd', 'isActive', 'isPublic',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+        isValidBusinessCategory(data.category) &&
+        isValidGovernorate(data.governorateId) &&
+        isValidId(data.neighborhoodId) && data.neighborhoodId.size() <= 64 &&
+        data.instagramHandle is string && data.instagramHandle.size() <= 60 &&
+        data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 32 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 400 &&
+        (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 180000)) &&
+        (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 280000)) &&
+        data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 16 &&
+        data.plotIndex is number && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
+        data.planAmountUsd is number && data.planAmountUsd >= 1 && data.planAmountUsd <= 10000 &&
+        data.isActive is bool &&
+        data.isPublic is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBusinessOrder(data) {
+      return data.keys().hasAll([
+          'businessId', 'ownerUid', 'contactPhone', 'amountUsd', 'paymentMethod', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'businessId', 'ownerUid', 'contactPhone', 'amountUsd', 'paymentMethod', 'cardLast4', 'status', 'createdAt'
+        ]) &&
+        isValidId(data.businessId) &&
+        isValidId(data.ownerUid) &&
+        data.contactPhone is string && data.contactPhone.size() >= 4 && data.contactPhone.size() <= 60 &&
+        data.amountUsd is number && data.amountUsd >= 1 && data.amountUsd <= 10000 &&
+        data.paymentMethod in ['card', 'shamcash', 'zaincash'] &&
+        (!('cardLast4' in data) || (data.cardLast4 is string && data.cardLast4.size() <= 4)) &&
+        data.status == 'paid' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSiteConfig(data) {
+      return data.keys().hasAll([
+          'siteTitle', 'mapBannerText', 'officialInstagram',
+          'adContactWhatsapp', 'adPackagePriceUsd', 'defaultTimeOfDay', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'siteTitle', 'mapBannerText', 'announcementText', 'officialInstagram',
+          'adContactWhatsapp', 'adPackagePriceUsd', 'defaultTimeOfDay',
+          'hiddenSeedIds', 'governorateSubtitles', 'neighborhoodNames', 'updatedAt'
+        ]) &&
+        data.siteTitle is string && data.siteTitle.size() >= 1 && data.siteTitle.size() <= 60 &&
+        data.mapBannerText is string && data.mapBannerText.size() >= 1 && data.mapBannerText.size() <= 200 &&
+        (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 250)) &&
+        data.officialInstagram is string && data.officialInstagram.size() <= 80 &&
+        data.adContactWhatsapp is string && data.adContactWhatsapp.size() <= 40 &&
+        data.adPackagePriceUsd is number && data.adPackagePriceUsd >= 1 && data.adPackagePriceUsd <= 10000 &&
+        data.defaultTimeOfDay in ['day', 'sunset', 'night'] &&
+        (!('hiddenSeedIds' in data) || (
+          data.hiddenSeedIds is list &&
+          data.hiddenSeedIds.size() <= 100 &&
+          (data.hiddenSeedIds.size() == 0 || data.hiddenSeedIds[0] is string)
+        )) &&
+        (!('governorateSubtitles' in data) || (data.governorateSubtitles is map && data.governorateSubtitles.size() <= 20)) &&
+        (!('neighborhoodNames' in data) || (data.neighborhoodNames is map && data.neighborhoodNames.size() <= 100)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdStat(data) {
+      return data.keys().hasAll([
+          'businessId', 'viewsCount', 'entriesCount', 'whatsappClicks', 'instagramClicks', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'businessId', 'viewsCount', 'entriesCount', 'whatsappClicks', 'instagramClicks', 'updatedAt'
+        ]) &&
+        isValidId(data.businessId) &&
+        data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 100000000 &&
+        data.entriesCount is number && data.entriesCount >= 0 && data.entriesCount <= 100000000 &&
+        data.whatsappClicks is number && data.whatsappClicks >= 0 && data.whatsappClicks <= 100000000 &&
+        data.instagramClicks is number && data.instagramClicks >= 0 && data.instagramClicks <= 100000000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isSingleAdIncrement(nextData, prevData) {
+      return nextData.viewsCount >= prevData.viewsCount &&
+        nextData.viewsCount <= prevData.viewsCount + 1 &&
+        nextData.entriesCount >= prevData.entriesCount &&
+        nextData.entriesCount <= prevData.entriesCount + 1 &&
+        nextData.whatsappClicks >= prevData.whatsappClicks &&
+        nextData.whatsappClicks <= prevData.whatsappClicks + 1 &&
+        nextData.instagramClicks >= prevData.instagramClicks &&
+        nextData.instagramClicks <= prevData.instagramClicks + 1 &&
+        (
+          (nextData.viewsCount - prevData.viewsCount) +
+          (nextData.entriesCount - prevData.entriesCount) +
+          (nextData.whatsappClicks - prevData.whatsappClicks) +
+          (nextData.instagramClicks - prevData.instagramClicks)
+        ) == 1;
+    }
+
+    // Connection check document
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // Public site configuration (editable exclusively by Admin)
+    match /siteConfig/{configId} {
+      allow get: if configId == 'main';
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        configId == 'main' &&
+        isValidSiteConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Public follower houses
+    match /houses/{houseId} {
+      allow get: if isValidId(houseId) && (existing().isPublic == true || isAdmin());
+      allow list: if resource.data.isPublic == true || isAdmin();
+      allow create: if isValidId(houseId) &&
+        isValidHouse(incoming()) &&
+        incoming().followerConfirmed == true &&
+        incoming().isPublic == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(houseId) &&
+        isValidHouse(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(houseId);
+    }
+
+    // Public $25 commercial venues (Admin-only creation, edit, and deletion)
+    match /businesses/{businessId} {
+      allow get: if isValidId(businessId) && (existing().isPublic == true || isAdmin());
+      allow list: if resource.data.isPublic == true || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(businessId) &&
+        isValidBusiness(incoming()) &&
+        incoming().isPublic == true &&
+        incoming().isActive == true &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/businessOrders/$(businessId));
+      allow update: if isAdmin() &&
+        isValidId(businessId) &&
+        isValidBusiness(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(businessId);
+    }
+
+    // Commercial Ad Performance Stats (public atomic +1 increments, public single-doc get, admin-only list/reset/delete)
+    match /adStats/{businessId} {
+      allow get: if isValidId(businessId) && (existing().businessId == businessId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(businessId) &&
+        isValidAdStat(incoming()) &&
+        incoming().businessId == businessId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            incoming().viewsCount <= 1 &&
+            incoming().entriesCount <= 1 &&
+            incoming().whatsappClicks <= 1 &&
+            incoming().instagramClicks <= 1 &&
+            (incoming().viewsCount + incoming().entriesCount + incoming().whatsappClicks + incoming().instagramClicks) <= 1
+          )
+        );
+      allow update: if isValidId(businessId) &&
+        isValidAdStat(incoming()) &&
+        incoming().businessId == existing().businessId &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'viewsCount', 'entriesCount', 'whatsappClicks', 'instagramClicks', 'updatedAt'
+            ]) &&
+            isSingleAdIncrement(incoming(), existing())
+          )
+        );
+      allow delete: if isAdmin() && isValidId(businessId);
+    }
+
+    // Private admin-only billing records
+    match /businessOrders/{orderId} {
+      allow get: if isAdmin() && isValidId(orderId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(orderId) &&
+        isValidBusinessOrder(incoming()) &&
+        incoming().businessId == orderId &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/businesses/$(orderId));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // Admin lookup
+    match /admins/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (
+        request.auth.uid == userId || isAdmin()
+      );
+      allow list, write: if false;
+    }
+  }
+}
