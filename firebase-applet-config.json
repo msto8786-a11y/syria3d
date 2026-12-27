@@ -1,12 +1,11 @@
 {
-  "projectId": "propane-mission-ddrm3",
-  "appId": "1:526224555245:web:26f4a3f5e01a3d49da20e4",
-  "apiKey": "AIzaSyDMO3lJiP6DYQAK9L2Pg51VqBoQOTVeBFk",
-  "authDomain": "propane-mission-ddrm3.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-d0c16d13-7119-41c5-9736-caf7cb800190",
-  "storageBucket": "propane-mission-ddrm3.firebasestorage.app",
-  "messagingSenderId": "526224555245",
-  "measurementId": "",
-  "oAuthClientId": "526224555245-fcm4t23mlr0oimkcm4vbb48aoajqlkru.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "apiKey": "AIzaSyCNMyzZBzaxHFKjtxU8Pfm73exIj6UsFec",
+  "appId": "1:108677005835:web:4ccab60d4be2059d973d0e",
+  "authDomain": "amiable-antonym-h4flp.firebaseapp.com",
+  "firestoreDatabaseId": "syria3d-db",
+  "messagingSenderId": "108677005835",
+  "projectId": "amiable-antonym-h4flp",
+  "projectNumber": "108677005835",
+  "storageBucket": "amiable-antonym-h4flp.firebasestorage.app",
+  "version": "2"
 }

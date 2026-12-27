@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUp,
@@ -17,7 +17,9 @@ import {
   Sunset,
   Volume2,
   VolumeX,
+  WifiOff,
   X,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -53,7 +55,6 @@ import {
   subscribePublicBusinesses,
   subscribePublicHouses,
   subscribeSiteConfig,
-  testConnection,
   trackBusinessAdEvent,
   updateBusinessAdmin,
   updateHouseAdmin,
@@ -65,15 +66,45 @@ import {
   type SceneMode,
   type SelectedInteriorTarget,
 } from './components/Syria3DViewport';
-import { OnboardingModal } from './components/OnboardingModal';
-import { CommercialModal } from './components/CommercialModal';
-import { EntityInspectorModal } from './components/EntityInspectorModal';
-import { DirectoryModal } from './components/DirectoryModal';
-import { AdminPortalPage } from './components/AdminPortalPage';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { soundEngine } from './utils/soundEffects';
 
+const OnboardingModal = lazy(() =>
+  import('./components/OnboardingModal').then((m) => ({ default: m.OnboardingModal })),
+);
+const CommercialModal = lazy(() =>
+  import('./components/CommercialModal').then((m) => ({ default: m.CommercialModal })),
+);
+const EntityInspectorModal = lazy(() =>
+  import('./components/EntityInspectorModal').then((m) => ({ default: m.EntityInspectorModal })),
+);
+const DirectoryModal = lazy(() =>
+  import('./components/DirectoryModal').then((m) => ({ default: m.DirectoryModal })),
+);
+const AdminPortalPage = lazy(() =>
+  import('./components/AdminPortalPage').then((m) => ({ default: m.AdminPortalPage })),
+);
+
 const USER_HOUSE_CACHE_KEY = 'syria3d_user_house_cache';
+const LITE_MODE_STORAGE_KEY = 'syria3d_lite_mode';
+
+function detectInitialLiteMode(): boolean {
+  try {
+    const saved = localStorage.getItem(LITE_MODE_STORAGE_KEY);
+    if (saved === '1') return true;
+    if (saved === '0') return false;
+    const nav = navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    };
+    if (nav.connection?.saveData) return true;
+    if (nav.connection?.effectiveType && ['slow-2g', '2g', '3g'].includes(nav.connection.effectiveType)) {
+      return true;
+    }
+  } catch {
+    // Ignore storage/navigator errors
+  }
+  return false;
+}
 
 function loadCachedUserHouse(): HouseRecord | null {
   try {
@@ -138,6 +169,10 @@ function MainApp() {
   const [topMenuOpen, setTopMenuOpen] = useState(false);
   const [nearbyEntity, setNearbyEntity] = useState<NearbyEntityHint | null>(null);
   const [soundMuted, setSoundMuted] = useState(false);
+  const [liteMode, setLiteMode] = useState<boolean>(() => detectInitialLiteMode());
+  const [isOffline, setIsOffline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false,
+  );
   const [resetCameraSignal, setResetCameraSignal] = useState(0);
   const [zoomActionSignal, setZoomActionSignal] = useState<{ dir: -1 | 1; seq: number } | null>(null);
   const [jumpSignal, setJumpSignal] = useState(0);
@@ -159,6 +194,19 @@ function MainApp() {
   const walkJoystickRef = useRef({ forward: 0, right: 0 });
   const isFirebaseAdmin = isAdminUser(user);
   const isAdminSessionActive = isAdminRoute && Boolean(adminServerToken) && isFirebaseAdmin;
+  const shouldLoadCommunityData =
+    sceneMode !== 'map' || directoryState.open || isAdminRoute || showHouseForm;
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     const onPopState = () => {
@@ -189,28 +237,56 @@ function MainApp() {
     }, 3800);
   }, []);
 
-  useEffect(() => {
-    testConnection();
-    const unsubAuth = subscribeAuth(setUser);
-    const unsubCfg = subscribeSiteConfig((cfg) => {
-      setSiteConfig(cfg);
-      setTimeOfDay(cfg.defaultTimeOfDay);
+  const toggleLiteMode = useCallback(() => {
+    soundEngine.playUiClick();
+    setLiteMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(LITE_MODE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      showToast(
+        next
+          ? 'تم تفعيل وضع توفير الإنترنت والأداء الخفيف'
+          : 'تم تفعيل وضع الجودة الكاملة والتحديث المباشر',
+      );
+      return next;
     });
-    const unsubHouses = subscribePublicHouses(
-      (list) => setDbHouses(list),
-      (err) => console.error(err),
-    );
-    const unsubBiz = subscribePublicBusinesses(
-      (list) => setDbBusinesses(list),
-      (err) => console.error(err),
+  }, [showToast]);
+
+  useEffect(() => {
+    const unsubAuth = subscribeAuth(setUser);
+    const unsubCfg = subscribeSiteConfig(
+      (cfg) => {
+        setSiteConfig(cfg);
+        setTimeOfDay(cfg.defaultTimeOfDay);
+      },
+      { liteMode },
     );
     return () => {
       unsubAuth();
       unsubCfg();
+    };
+  }, [liteMode]);
+
+  useEffect(() => {
+    if (!shouldLoadCommunityData) return;
+    const unsubHouses = subscribePublicHouses(
+      (list) => setDbHouses(list),
+      (err) => console.error(err),
+      { liteMode },
+    );
+    const unsubBiz = subscribePublicBusinesses(
+      (list) => setDbBusinesses(list),
+      (err) => console.error(err),
+      { liteMode },
+    );
+    return () => {
       unsubHouses();
       unsubBiz();
     };
-  }, []);
+  }, [shouldLoadCommunityData, liteMode]);
 
   useEffect(() => {
     if (!isAdminSessionActive) {
@@ -457,34 +533,42 @@ function MainApp() {
   if (isAdminRoute) {
     return (
       <div className="h-[100dvh] max-h-[100dvh] w-screen overflow-hidden bg-[#0b1220]" dir="rtl">
-        <AdminPortalPage
-          user={user}
-          siteConfig={siteConfig}
-          houses={houses}
-          businesses={businesses}
-          orders={orders}
-          adStats={adStats}
-          onExitPortal={exitAdminPortal}
-          onAuthTokenChange={setAdminServerToken}
-          onSaveSiteConfig={saveSiteConfig}
-          onOpenAddBusiness={() => setShowCommercialModal(true)}
-          onUpdateHouse={updateHouseAdmin}
-          onUpdateBusiness={updateBusinessAdmin}
-          onDeleteEntity={handleDeleteOrHideEntity}
-          onResetAdStats={resetBusinessAdStats}
-          onJumpToEntity={handleJumpToEntity}
-        />
-
-        {isAdminSessionActive && (
-          <CommercialModal
-            isOpen={showCommercialModal}
-            initialGovId={activeGovId}
-            initialNeighborhoodId={activeNeighborhoodId}
-            priceUsd={siteConfig.adPackagePriceUsd}
-            onClose={() => setShowCommercialModal(false)}
-            onSubmitBusiness={handleCreateBusiness}
+        <Suspense
+          fallback={
+            <div className="flex h-full items-center justify-center text-sm font-bold text-amber-300">
+              جارٍ تحميل لوحة التحكم...
+            </div>
+          }
+        >
+          <AdminPortalPage
+            user={user}
+            siteConfig={siteConfig}
+            houses={houses}
+            businesses={businesses}
+            orders={orders}
+            adStats={adStats}
+            onExitPortal={exitAdminPortal}
+            onAuthTokenChange={setAdminServerToken}
+            onSaveSiteConfig={saveSiteConfig}
+            onOpenAddBusiness={() => setShowCommercialModal(true)}
+            onUpdateHouse={updateHouseAdmin}
+            onUpdateBusiness={updateBusinessAdmin}
+            onDeleteEntity={handleDeleteOrHideEntity}
+            onResetAdStats={resetBusinessAdStats}
+            onJumpToEntity={handleJumpToEntity}
           />
-        )}
+
+          {isAdminSessionActive && showCommercialModal && (
+            <CommercialModal
+              isOpen={showCommercialModal}
+              initialGovId={activeGovId}
+              initialNeighborhoodId={activeNeighborhoodId}
+              priceUsd={siteConfig.adPackagePriceUsd}
+              onClose={() => setShowCommercialModal(false)}
+              onSubmitBusiness={handleCreateBusiness}
+            />
+          )}
+        </Suspense>
       </div>
     );
   }
@@ -500,6 +584,7 @@ function MainApp() {
         businesses={businesses}
         timeOfDay={timeOfDay}
         walkMode={walkMode}
+        liteMode={liteMode}
         interiorTarget={interiorTarget}
         focusEntityId={focusEntityId}
         resetCameraSignal={resetCameraSignal}
@@ -630,6 +715,20 @@ function MainApp() {
             >
               {topMenuOpen ? <X className="h-3.5 w-3.5" /> : <SlidersHorizontal className="h-3.5 w-3.5" />}
               <span>التنقل</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleLiteMode}
+              aria-label={liteMode ? 'إيقاف وضع توفير الإنترنت' : 'تفعيل وضع توفير الإنترنت'}
+              title={liteMode ? 'وضع توفير الإنترنت مفعّل' : 'تفعيل وضع توفير الإنترنت'}
+              className={`flex h-[38px] w-[38px] items-center justify-center rounded-lg border transition-colors ${
+                liteMode
+                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                  : 'border-white/15 bg-[#18212e] text-slate-200 hover:text-white'
+              }`}
+            >
+              <Zap className="h-4 w-4" />
             </button>
 
             <button
@@ -879,9 +978,9 @@ function MainApp() {
         </div>
       )}
 
-      {/* Syria Map Landing Screen: Floating Admin Quick Access Badge */}
+      {/* Syria Map Landing Screen: Floating Quick Access Controls */}
       {sceneMode === 'map' && (
-        <div className="pointer-events-auto absolute top-[max(0.85rem,env(safe-area-inset-top))] left-3 z-20 flex items-center gap-2 sm:left-6">
+        <div className="pointer-events-auto absolute top-[max(0.85rem,env(safe-area-inset-top))] left-3 z-20 flex flex-wrap items-center gap-1.5 sm:left-6 sm:gap-2">
           <button
             type="button"
             onClick={() => {
@@ -894,6 +993,47 @@ function MainApp() {
             <ShieldCheck className="h-4 w-4 text-amber-400" />
             <span>لوحة الأدمن</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playUiClick();
+              setDirectoryState({ open: true, tab: 'all' });
+            }}
+            aria-label="دليل سريع نصي"
+            title="تصفح المحافظات والمحلات نصياً بأقل استهلاك للإنترنت"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#0e141d]/95 px-2.5 py-1.5 text-xs font-semibold text-slate-200 shadow-xl hover:border-amber-400/50 hover:bg-[#18212e] hover:text-white"
+          >
+            <Search className="h-3.5 w-3.5 text-amber-300" />
+            <span className="hidden sm:inline">دليل سريع</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleLiteMode}
+            aria-label={liteMode ? 'إيقاف وضع توفير الإنترنت' : 'تفعيل وضع توفير الإنترنت'}
+            title={liteMode ? 'وضع توفير الإنترنت مفعّل (أداء أسرع وبيانات أقل)' : 'تفعيل وضع توفير الإنترنت'}
+            className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-xl transition-colors ${
+              liteMode
+                ? 'border-emerald-400/50 bg-emerald-950/90 text-emerald-300'
+                : 'border-white/15 bg-[#0e141d]/95 text-slate-200 hover:bg-[#18212e] hover:text-white'
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{liteMode ? 'توفير مفعّل' : 'وضع خفيف'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Offline Status Pill */}
+      {isOffline && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-amber-400/40 bg-[#121923]/95 px-3.5 py-1.5 text-[11px] font-bold text-amber-300 shadow-xl"
+        >
+          <WifiOff className="h-3.5 w-3.5 shrink-0" />
+          <span>بدون إنترنت · تتصفح النسخة المحفوظة</span>
         </div>
       )}
 
@@ -1043,40 +1183,48 @@ function MainApp() {
         </div>
       )}
 
-      {/* Modals */}
-      <OnboardingModal
-        isOpen={showHouseForm}
-        initialGovId={activeGovId}
-        initialNeighborhoodId={activeNeighborhoodId}
-        officialInstagram={siteConfig.officialInstagram}
-        onClose={() => setShowHouseForm(false)}
-        onSubmitHouse={handleBuildFollowerHouse}
-      />
+      {/* Lazy-Loaded Modals (Chunks fetched only when opened) */}
+      <Suspense fallback={null}>
+        {showHouseForm && (
+          <OnboardingModal
+            isOpen={showHouseForm}
+            initialGovId={activeGovId}
+            initialNeighborhoodId={activeNeighborhoodId}
+            officialInstagram={siteConfig.officialInstagram}
+            onClose={() => setShowHouseForm(false)}
+            onSubmitHouse={handleBuildFollowerHouse}
+          />
+        )}
 
-      <EntityInspectorModal
-        selected={selectedEntity}
-        user={isAdminSessionActive ? user : null}
-        onClose={() => setSelectedEntity(null)}
-        onEnterInterior={handleEnterInterior}
-        onTrackBusinessAction={(bizId, metric) => {
-          void trackBusinessAdEvent(bizId, metric);
-        }}
-        onDeleteEntity={async (kind, id) => {
-          await handleDeleteOrHideEntity(kind, id);
-        }}
-      />
+        {selectedEntity && (
+          <EntityInspectorModal
+            selected={selectedEntity}
+            user={isAdminSessionActive ? user : null}
+            onClose={() => setSelectedEntity(null)}
+            onEnterInterior={handleEnterInterior}
+            onTrackBusinessAction={(bizId, metric) => {
+              void trackBusinessAdEvent(bizId, metric);
+            }}
+            onDeleteEntity={async (kind, id) => {
+              await handleDeleteOrHideEntity(kind, id);
+            }}
+          />
+        )}
 
-      <DirectoryModal
-        isOpen={directoryState.open}
-        initialTab={directoryState.tab}
-        houses={houses}
-        businesses={businesses}
-        adContactWhatsapp={siteConfig.adContactWhatsapp}
-        adPackagePriceUsd={siteConfig.adPackagePriceUsd}
-        onClose={() => setDirectoryState((s) => ({ ...s, open: false }))}
-        onJumpToEntity={handleJumpToEntity}
-        onJumpToNeighborhood={handleSelectNeighborhood}
-      />
+        {directoryState.open && (
+          <DirectoryModal
+            isOpen={directoryState.open}
+            initialTab={directoryState.tab}
+            houses={houses}
+            businesses={businesses}
+            adContactWhatsapp={siteConfig.adContactWhatsapp}
+            adPackagePriceUsd={siteConfig.adPackagePriceUsd}
+            onClose={() => setDirectoryState((s) => ({ ...s, open: false }))}
+            onJumpToEntity={handleJumpToEntity}
+            onJumpToNeighborhood={handleSelectNeighborhood}
+          />
+        )}
+      </Suspense>
     </div>
   );
 }

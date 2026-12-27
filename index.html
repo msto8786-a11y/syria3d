@@ -3,19 +3,80 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0e131a" />
     <title>سوريا 3D · خريطة المحافظات والأحياء الافتراضية</title>
     <meta name="description" content="خريطة سوريا التفاعلية ثلاثية الأبعاد: 8 محافظات رئيسية و40 حياً للتجول الافتراضي، بناء بيتك باسم حسابك، وإعلانات المطاعم والكافيهات والمحلات." />
     <meta property="og:title" content="سوريا 3D · خريطة المحافظات والأحياء الافتراضية" />
     <meta property="og:description" content="اختر محافظتك والحي وابنِ بيتك الافتراضي أو تجوّل في معالم المحافظات السورية الثماني ثلاثية الأبعاد." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap" rel="stylesheet" />
+    </noscript>
+    <style>
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: radial-gradient(circle at 50% 35%, #172233 0%, #0e131a 72%);
+        color: #f5f2eb;
+        font-family: 'Cairo', system-ui, -apple-system, Tahoma, sans-serif;
+        text-align: center;
+        padding: 24px;
+      }
+      #boot-splash .boot-title {
+        font-size: 24px;
+        font-weight: 700;
+        color: #f5b942;
+        letter-spacing: -0.01em;
+      }
+      #boot-splash .boot-sub {
+        font-size: 13px;
+        color: #cbd5e1;
+      }
+      #boot-splash .boot-bar {
+        width: 180px;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      #boot-splash .boot-bar::after {
+        content: '';
+        display: block;
+        width: 45%;
+        height: 100%;
+        background: linear-gradient(90deg, #d97706, #fbbf24);
+        border-radius: 999px;
+        animation: syriaBootSlide 1.1s ease-in-out infinite;
+      }
+      @keyframes syriaBootSlide {
+        0% { transform: translateX(130%); }
+        100% { transform: translateX(-180%); }
+      }
+    </style>
   </head>
   <body class="bg-[#0e131a] text-[#f5f2eb] antialiased selection:bg-amber-500/30 selection:text-amber-200 overflow-hidden">
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-splash" role="status" aria-live="polite">
+        <div class="boot-title">سوريا 3D</div>
+        <div class="boot-sub">جارٍ تجهيز الخريطة التفاعلية...</div>
+        <div class="boot-bar"></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

@@ -9,7 +9,12 @@ import {
 } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
+  getDoc,
+  getDocs,
   getDocFromServer,
   collection,
   query,
@@ -21,6 +26,9 @@ import {
   writeBatch,
   increment,
   serverTimestamp,
+  type Firestore,
+  type QueryDocumentSnapshot,
+  type DocumentData,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -38,10 +46,27 @@ import {
   type TimeOfDay,
 } from '../data/syriaData';
 
-export const ADMIN_EMAIL = 'hossam.mssto@gmail.com';
+export const ADMIN_EMAIL = 'sereina1211@gmail.com';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createCachedFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId,
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createCachedFirestore();
 export const auth = getAuth(app);
 
 export function isAdminUser(user: User | null): boolean {
@@ -144,8 +169,48 @@ export async function signOutUser(): Promise<void> {
   await signOut(auth);
 }
 
-export function subscribeSiteConfig(onData: (config: SiteConfig) => void): Unsubscribe {
+function parseSiteConfigData(d: DocumentData): SiteConfig {
+  return {
+    siteTitle: String(d.siteTitle || DEFAULT_SITE_CONFIG.siteTitle),
+    mapBannerText: String(d.mapBannerText || DEFAULT_SITE_CONFIG.mapBannerText),
+    announcementText: d.announcementText ? String(d.announcementText) : '',
+    officialInstagram: String(d.officialInstagram || DEFAULT_SITE_CONFIG.officialInstagram),
+    adContactWhatsapp: String(d.adContactWhatsapp || DEFAULT_SITE_CONFIG.adContactWhatsapp),
+    adPackagePriceUsd: Number(d.adPackagePriceUsd || DEFAULT_SITE_CONFIG.adPackagePriceUsd),
+    defaultTimeOfDay: (d.defaultTimeOfDay as TimeOfDay) || 'day',
+    hiddenSeedIds: Array.isArray(d.hiddenSeedIds) ? d.hiddenSeedIds.map(String) : [],
+    governorateSubtitles:
+      d.governorateSubtitles && typeof d.governorateSubtitles === 'object'
+        ? (d.governorateSubtitles as Partial<Record<GovernorateId, string>>)
+        : {},
+    neighborhoodNames:
+      d.neighborhoodNames && typeof d.neighborhoodNames === 'object'
+        ? (d.neighborhoodNames as Record<string, string>)
+        : {},
+  };
+}
+
+export function subscribeSiteConfig(
+  onData: (config: SiteConfig) => void,
+  options?: { liteMode?: boolean },
+): Unsubscribe {
   const ref = doc(db, 'siteConfig', 'main');
+  if (options?.liteMode) {
+    let active = true;
+    void getDoc(ref)
+      .then((snap) => {
+        if (!active) return;
+        onData(snap.exists() ? parseSiteConfigData(snap.data()) : DEFAULT_SITE_CONFIG);
+      })
+      .catch((err) => {
+        if (!active) return;
+        console.warn('Site config read fallback:', err);
+        onData(DEFAULT_SITE_CONFIG);
+      });
+    return () => {
+      active = false;
+    };
+  }
   return onSnapshot(
     ref,
     (snap) => {
@@ -153,25 +218,7 @@ export function subscribeSiteConfig(onData: (config: SiteConfig) => void): Unsub
         onData(DEFAULT_SITE_CONFIG);
         return;
       }
-      const d = snap.data();
-      onData({
-        siteTitle: String(d.siteTitle || DEFAULT_SITE_CONFIG.siteTitle),
-        mapBannerText: String(d.mapBannerText || DEFAULT_SITE_CONFIG.mapBannerText),
-        announcementText: d.announcementText ? String(d.announcementText) : '',
-        officialInstagram: String(d.officialInstagram || DEFAULT_SITE_CONFIG.officialInstagram),
-        adContactWhatsapp: String(d.adContactWhatsapp || DEFAULT_SITE_CONFIG.adContactWhatsapp),
-        adPackagePriceUsd: Number(d.adPackagePriceUsd || DEFAULT_SITE_CONFIG.adPackagePriceUsd),
-        defaultTimeOfDay: (d.defaultTimeOfDay as TimeOfDay) || 'day',
-        hiddenSeedIds: Array.isArray(d.hiddenSeedIds) ? d.hiddenSeedIds.map(String) : [],
-        governorateSubtitles:
-          d.governorateSubtitles && typeof d.governorateSubtitles === 'object'
-            ? (d.governorateSubtitles as Partial<Record<GovernorateId, string>>)
-            : {},
-        neighborhoodNames:
-          d.neighborhoodNames && typeof d.neighborhoodNames === 'object'
-            ? (d.neighborhoodNames as Record<string, string>)
-            : {},
-      });
+      onData(parseSiteConfigData(snap.data()));
     },
     (err) => {
       console.warn('Site config read fallback:', err);
@@ -203,33 +250,54 @@ export async function saveSiteConfig(config: SiteConfig): Promise<void> {
   }
 }
 
+function mapHouseDoc(d: QueryDocumentSnapshot<DocumentData>): HouseRecord {
+  const data = d.data();
+  return {
+    id: d.id,
+    ownerUid: String(data.ownerUid || ''),
+    instagramHandle: String(data.instagramHandle || ''),
+    governorateId: data.governorateId as GovernorateId,
+    neighborhoodId: String(data.neighborhoodId || ''),
+    style: (data.style as HouseStyle) || 'damascene',
+    accentColor: String(data.accentColor || '#e2a84b'),
+    floors: Number(data.floors || 1),
+    plotIndex: Number(data.plotIndex || 0),
+    welcomeNote: data.welcomeNote ? String(data.welcomeNote) : undefined,
+    followerConfirmed: Boolean(data.followerConfirmed),
+    isPublic: Boolean(data.isPublic),
+  };
+}
+
 export function subscribePublicHouses(
   onData: (houses: HouseRecord[]) => void,
   onErr: (error: Error) => void,
+  options?: { liteMode?: boolean },
 ): Unsubscribe {
   const path = 'houses';
   const q = query(collection(db, path), where('isPublic', '==', true));
+  if (options?.liteMode) {
+    let active = true;
+    void getDocs(q)
+      .then((snapshot) => {
+        if (!active) return;
+        onData(snapshot.docs.map(mapHouseDoc));
+      })
+      .catch((error) => {
+        if (!active) return;
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onErr(wrapped as Error);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: HouseRecord[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          ownerUid: String(data.ownerUid || ''),
-          instagramHandle: String(data.instagramHandle || ''),
-          governorateId: data.governorateId as GovernorateId,
-          neighborhoodId: String(data.neighborhoodId || ''),
-          style: (data.style as HouseStyle) || 'damascene',
-          accentColor: String(data.accentColor || '#e2a84b'),
-          floors: Number(data.floors || 1),
-          plotIndex: Number(data.plotIndex || 0),
-          welcomeNote: data.welcomeNote ? String(data.welcomeNote) : undefined,
-          followerConfirmed: Boolean(data.followerConfirmed),
-          isPublic: Boolean(data.isPublic),
-        };
-      });
-      onData(list);
+      onData(snapshot.docs.map(mapHouseDoc));
     },
     (error) => {
       try {
@@ -241,37 +309,58 @@ export function subscribePublicHouses(
   );
 }
 
+function mapBusinessDoc(d: QueryDocumentSnapshot<DocumentData>): BusinessRecord {
+  const data = d.data();
+  return {
+    id: d.id,
+    ownerUid: String(data.ownerUid || ''),
+    name: String(data.name || ''),
+    category: (data.category as BusinessCategory) || 'restaurant',
+    governorateId: data.governorateId as GovernorateId,
+    neighborhoodId: String(data.neighborhoodId || ''),
+    instagramHandle: String(data.instagramHandle || ''),
+    whatsapp: String(data.whatsapp || ''),
+    description: String(data.description || ''),
+    logoDataUrl: data.logoDataUrl ? String(data.logoDataUrl) : undefined,
+    photoDataUrl: data.photoDataUrl ? String(data.photoDataUrl) : undefined,
+    accentColor: String(data.accentColor || '#d97706'),
+    plotIndex: Number(data.plotIndex || 0),
+    planAmountUsd: Number(data.planAmountUsd || 25),
+    isActive: Boolean(data.isActive),
+    isPublic: Boolean(data.isPublic),
+  };
+}
+
 export function subscribePublicBusinesses(
   onData: (businesses: BusinessRecord[]) => void,
   onErr: (error: Error) => void,
+  options?: { liteMode?: boolean },
 ): Unsubscribe {
   const path = 'businesses';
   const q = query(collection(db, path), where('isPublic', '==', true));
+  if (options?.liteMode) {
+    let active = true;
+    void getDocs(q)
+      .then((snapshot) => {
+        if (!active) return;
+        onData(snapshot.docs.map(mapBusinessDoc));
+      })
+      .catch((error) => {
+        if (!active) return;
+        try {
+          handleFirestoreError(error, OperationType.LIST, path);
+        } catch (wrapped) {
+          onErr(wrapped as Error);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }
   return onSnapshot(
     q,
     (snapshot) => {
-      const list: BusinessRecord[] = snapshot.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          ownerUid: String(data.ownerUid || ''),
-          name: String(data.name || ''),
-          category: (data.category as BusinessCategory) || 'restaurant',
-          governorateId: data.governorateId as GovernorateId,
-          neighborhoodId: String(data.neighborhoodId || ''),
-          instagramHandle: String(data.instagramHandle || ''),
-          whatsapp: String(data.whatsapp || ''),
-          description: String(data.description || ''),
-          logoDataUrl: data.logoDataUrl ? String(data.logoDataUrl) : undefined,
-          photoDataUrl: data.photoDataUrl ? String(data.photoDataUrl) : undefined,
-          accentColor: String(data.accentColor || '#d97706'),
-          plotIndex: Number(data.plotIndex || 0),
-          planAmountUsd: Number(data.planAmountUsd || 25),
-          isActive: Boolean(data.isActive),
-          isPublic: Boolean(data.isPublic),
-        };
-      });
-      onData(list);
+      onData(snapshot.docs.map(mapBusinessDoc));
     },
     (error) => {
       try {
@@ -331,7 +420,11 @@ export async function createFollowerHouse(input: {
   plotIndex: number;
   welcomeNote?: string;
 }): Promise<string> {
-  const visitorId = auth.currentUser?.uid || getVisitorId();
+  let currentUser = auth.currentUser;
+  if (!currentUser) {
+    currentUser = await signInWithGoogleAdmin();
+  }
+  const visitorId = currentUser.uid;
   const docId = makeDocId('house');
   const path = `houses/${docId}`;
   const cleanHandle = input.instagramHandle.trim().replace(/^@+/, '').slice(0, 40);
@@ -482,6 +575,14 @@ export async function createCommercialBusinessWithOrder(input: {
   const batch = writeBatch(db);
   batch.set(doc(db, 'businesses', bizId), bizPayload);
   batch.set(doc(db, 'businessOrders', bizId), orderPayload);
+  batch.set(doc(db, 'adStats', bizId), {
+    businessId: bizId,
+    viewsCount: 0,
+    entriesCount: 0,
+    whatsappClicks: 0,
+    instagramClicks: 0,
+    updatedAt: serverTimestamp(),
+  });
 
   try {
     await batch.commit();
@@ -546,6 +647,7 @@ export async function deleteHouseOrBusiness(kind: 'house' | 'business', id: stri
 const adTrackDebounce = new Map<string, number>();
 
 export async function trackBusinessAdEvent(businessId: string, metric: AdTrackMetric): Promise<void> {
+  if (!auth.currentUser) return;
   const safeId = businessId.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
   if (!safeId) return;
 
@@ -571,24 +673,7 @@ export async function trackBusinessAdEvent(businessId: string, metric: AdTrackMe
       updatedAt: serverTimestamp(),
     });
   } catch (err: unknown) {
-    const code = (err as { code?: string })?.code;
-    const msg = err instanceof Error ? err.message : String(err);
-    if (code === 'not-found' || /No document to update/i.test(msg)) {
-      try {
-        await setDoc(statRef, {
-          businessId: safeId,
-          viewsCount: metric === 'view' ? 1 : 0,
-          entriesCount: metric === 'enter3d' ? 1 : 0,
-          whatsappClicks: metric === 'whatsapp' ? 1 : 0,
-          instagramClicks: metric === 'instagram' ? 1 : 0,
-          updatedAt: serverTimestamp(),
-        });
-      } catch (createErr) {
-        console.warn('Ad stat create fallback skipped:', createErr);
-      }
-    } else {
-      console.warn('Ad stat update skipped:', err);
-    }
+    console.warn('Ad stat update skipped:', err);
   }
 }
 
@@ -679,7 +764,7 @@ export async function resetBusinessAdStats(businessId: string): Promise<void> {
   }
 }
 
-export function compressImageToDataUrl(file: File, maxDim = 420, quality = 0.78): Promise<string> {
+export function compressImageToDataUrl(file: File, maxDim = 320, quality = 0.68): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -697,6 +782,11 @@ export function compressImageToDataUrl(file: File, maxDim = 420, quality = 0.78)
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
+        const webp = canvas.toDataURL('image/webp', quality);
+        if (webp.startsWith('data:image/webp')) {
+          resolve(webp);
+          return;
+        }
         resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.onerror = () => reject(new Error('ملف الصورة غير صالح'));

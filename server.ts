@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import express from 'express';
 import 'dotenv/config';
 
@@ -429,9 +430,109 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    const MIME_TYPES: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.ico': 'image/x-icon',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.woff2': 'font/woff2',
+    };
+    const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.json', '.webmanifest', '.svg']);
+    const compressedCache = new Map<string, { raw: Buffer; br?: Buffer; gzip?: Buffer; contentType: string; etag: string }>();
+
+    const loadStaticEntry = (filePath: string) => {
+      const cached = compressedCache.get(filePath);
+      if (cached) return cached;
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return null;
+      const raw = fs.readFileSync(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const etag = `"${crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16)}"`;
+      const entry: { raw: Buffer; br?: Buffer; gzip?: Buffer; contentType: string; etag: string } = {
+        raw,
+        contentType,
+        etag,
+      };
+      if (COMPRESSIBLE_EXTS.has(ext) && raw.length >= 512) {
+        entry.br = zlib.brotliCompressSync(raw, {
+          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 6 },
+        });
+        entry.gzip = zlib.gzipSync(raw, { level: 6 });
+      }
+      if (compressedCache.size < 120) {
+        compressedCache.set(filePath, entry);
+      }
+      return entry;
+    };
+
+    const sendCompressedFile = (req: express.Request, res: express.Response, filePath: string, cacheControl: string) => {
+      const entry = loadStaticEntry(filePath);
+      if (!entry) return false;
+
+      res.setHeader('Content-Type', entry.contentType);
+      res.setHeader('Cache-Control', cacheControl);
+      res.setHeader('ETag', entry.etag);
+      res.setHeader('Vary', 'Accept-Encoding');
+
+      if (req.headers['if-none-match'] === entry.etag) {
+        res.status(304).end();
+        return true;
+      }
+
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      if (entry.br && /\bbr\b/i.test(acceptEncoding)) {
+        res.setHeader('Content-Encoding', 'br');
+        res.end(entry.br);
+      } else if (entry.gzip && /\bgzip\b/i.test(acceptEncoding)) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.end(entry.gzip);
+      } else {
+        res.end(entry.raw);
+      }
+      return true;
+    };
+
+    app.use((req, res, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      const cleanPath = path.posix.normalize(req.path).replace(/^\/+/, '');
+      if (!cleanPath || cleanPath.includes('..')) {
+        next();
+        return;
+      }
+      const candidate = path.resolve(distDir, cleanPath);
+      if (!candidate.startsWith(distDir + path.sep)) {
+        next();
+        return;
+      }
+      const isHashedAsset = cleanPath.startsWith('assets/');
+      const isNoCacheFile = cleanPath === 'sw.js' || cleanPath === 'index.html';
+      const cacheControl = isHashedAsset
+        ? 'public, max-age=31536000, immutable'
+        : isNoCacheFile
+          ? 'no-cache'
+          : 'public, max-age=86400';
+
+      if (sendCompressedFile(req, res, candidate, cacheControl)) {
+        return;
+      }
+      next();
+    });
+
+    app.use(express.static(distDir, { maxAge: '1d' }));
+    app.get('*', (req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (!sendCompressedFile(req, res, indexFile, 'no-cache')) {
+        res.sendFile(indexFile);
+      }
     });
   }
 

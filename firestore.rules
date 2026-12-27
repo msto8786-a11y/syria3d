@@ -1,5 +1,37 @@
 rules_version = '2';
 
+// Assumed Data Model:
+// - Collection siteConfig (ID: 'main'): siteTitle (string <= 60), mapBannerText (string <= 200),
+//   announcementText (optional string <= 250), officialInstagram (string <= 80),
+//   adContactWhatsapp (string <= 40), adPackagePriceUsd (int 1..10000),
+//   defaultTimeOfDay ('day'|'sunset'|'night'), hiddenSeedIds (optional list <= 100),
+//   governorateSubtitles (optional map <= 20), neighborhoodNames (optional map <= 100), updatedAt (timestamp)
+// - Collection houses (ID: alphanumeric/_/- <= 128): ownerUid (string == request.auth.uid, immutable),
+//   instagramHandle (string matching ^@[a-zA-Z0-9._]{2,40}$, immutable for owners), governorateId (enum),
+//   neighborhoodId (string <= 64), style (enum), accentColor (string 3..16), floors (int 1..4),
+//   plotIndex (int 0..5000), welcomeNote (optional string <= 200), followerConfirmed (bool, immutable for owners),
+//   isPublic (bool), createdAt (timestamp, immutable), updatedAt (timestamp)
+// - Collection businesses (ID: alphanumeric/_/- <= 128): ownerUid (string, immutable), name (string 2..80),
+//   category (enum), governorateId (enum), neighborhoodId (string <= 64), instagramHandle (string <= 60),
+//   whatsapp (string 6..32), description (string 5..400), logoDataUrl (optional string <= 180000),
+//   photoDataUrl (optional string <= 280000), accentColor (string 3..16), plotIndex (int 0..5000),
+//   planAmountUsd (int 1..10000), isActive (bool), isPublic (bool), createdAt (timestamp, immutable), updatedAt (timestamp)
+// - Collection businessOrders (ID: alphanumeric/_/- <= 128): businessId (string == orderId), ownerUid (string),
+//   contactPhone (string 4..60), amountUsd (int 1..10000), paymentMethod (enum),
+//   cardLast4 (optional string <= 4), status ('paid'), createdAt (timestamp)
+// - Collection adStats (ID: alphanumeric/_/- <= 128): businessId (string == docId, immutable), viewsCount/entriesCount/
+//   whatsappClicks/instagramClicks (int 0..100000000, created at 0), updatedAt (timestamp)
+//
+// Access Matrix:
+// - siteConfig/main -> get: public; list: deny; create/update: admin only; delete: deny
+// - houses -> get/list: public where isPublic == true or owner or admin; create: signed-in user (ownerUid == request.auth.uid);
+//   update: admin (ownerUid & createdAt immutable) or owner (ownerUid, createdAt, followerConfirmed, instagramHandle immutable);
+//   delete: owner or admin
+// - businesses -> get/list: public where isPublic == true or admin; create/update/delete: admin only
+// - businessOrders -> get/list/create/delete: admin only; update: deny
+// - adStats -> get: public (single doc, null-safe); list/create/delete: admin only;
+//   update: admin (reset/manage) or signed-in user incrementing exactly one counter by +1 on an existing business
+
 service cloud.firestore {
   match /databases/{database}/documents {
     // Global Safety Net (Default Deny)
@@ -8,7 +40,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
 
     function incoming() {
@@ -19,19 +51,20 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
+    function isAuthenticated() {
       return request.auth != null;
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isAuthenticated() && request.auth.token.get('email_verified', false) == true;
     }
 
     function isAdmin() {
-      return isVerifiedUser() && (
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        request.auth.token.email == 'hossam.mssto@gmail.com'
-      );
+      return isVerifiedUser() && request.auth.token.get('email', '') == 'sereina1211@gmail.com';
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
     function isValidGovernorate(gov) {
@@ -75,8 +108,8 @@ service cloud.firestore {
         isValidId(data.neighborhoodId) && data.neighborhoodId.size() <= 64 &&
         isValidHouseStyle(data.style) &&
         data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 16 &&
-        data.floors is number && data.floors >= 1 && data.floors <= 4 &&
-        data.plotIndex is number && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
+        data.floors is int && data.floors >= 1 && data.floors <= 4 &&
+        data.plotIndex is int && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
         (!('welcomeNote' in data) || (data.welcomeNote is string && data.welcomeNote.size() <= 200)) &&
         data.followerConfirmed is bool &&
         data.isPublic is bool &&
@@ -107,8 +140,8 @@ service cloud.firestore {
         (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 180000)) &&
         (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 280000)) &&
         data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 16 &&
-        data.plotIndex is number && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
-        data.planAmountUsd is number && data.planAmountUsd >= 1 && data.planAmountUsd <= 10000 &&
+        data.plotIndex is int && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
+        data.planAmountUsd is int && data.planAmountUsd >= 1 && data.planAmountUsd <= 10000 &&
         data.isActive is bool &&
         data.isPublic is bool &&
         data.createdAt is timestamp &&
@@ -125,7 +158,7 @@ service cloud.firestore {
         isValidId(data.businessId) &&
         isValidId(data.ownerUid) &&
         data.contactPhone is string && data.contactPhone.size() >= 4 && data.contactPhone.size() <= 60 &&
-        data.amountUsd is number && data.amountUsd >= 1 && data.amountUsd <= 10000 &&
+        data.amountUsd is int && data.amountUsd >= 1 && data.amountUsd <= 10000 &&
         data.paymentMethod in ['card', 'shamcash', 'zaincash'] &&
         (!('cardLast4' in data) || (data.cardLast4 is string && data.cardLast4.size() <= 4)) &&
         data.status == 'paid' &&
@@ -147,12 +180,12 @@ service cloud.firestore {
         (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 250)) &&
         data.officialInstagram is string && data.officialInstagram.size() <= 80 &&
         data.adContactWhatsapp is string && data.adContactWhatsapp.size() <= 40 &&
-        data.adPackagePriceUsd is number && data.adPackagePriceUsd >= 1 && data.adPackagePriceUsd <= 10000 &&
+        data.adPackagePriceUsd is int && data.adPackagePriceUsd >= 1 && data.adPackagePriceUsd <= 10000 &&
         data.defaultTimeOfDay in ['day', 'sunset', 'night'] &&
         (!('hiddenSeedIds' in data) || (
           data.hiddenSeedIds is list &&
           data.hiddenSeedIds.size() <= 100 &&
-          (data.hiddenSeedIds.size() == 0 || data.hiddenSeedIds[0] is string)
+          (data.hiddenSeedIds.size() == 0 || (data.hiddenSeedIds[0] is string && data.hiddenSeedIds[0].size() <= 128))
         )) &&
         (!('governorateSubtitles' in data) || (data.governorateSubtitles is map && data.governorateSubtitles.size() <= 20)) &&
         (!('neighborhoodNames' in data) || (data.neighborhoodNames is map && data.neighborhoodNames.size() <= 100)) &&
@@ -167,33 +200,27 @@ service cloud.firestore {
           'businessId', 'viewsCount', 'entriesCount', 'whatsappClicks', 'instagramClicks', 'updatedAt'
         ]) &&
         isValidId(data.businessId) &&
-        data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 100000000 &&
-        data.entriesCount is number && data.entriesCount >= 0 && data.entriesCount <= 100000000 &&
-        data.whatsappClicks is number && data.whatsappClicks >= 0 && data.whatsappClicks <= 100000000 &&
-        data.instagramClicks is number && data.instagramClicks >= 0 && data.instagramClicks <= 100000000 &&
+        data.viewsCount is int && data.viewsCount >= 0 && data.viewsCount <= 100000000 &&
+        data.entriesCount is int && data.entriesCount >= 0 && data.entriesCount <= 100000000 &&
+        data.whatsappClicks is int && data.whatsappClicks >= 0 && data.whatsappClicks <= 100000000 &&
+        data.instagramClicks is int && data.instagramClicks >= 0 && data.instagramClicks <= 100000000 &&
         data.updatedAt is timestamp;
     }
 
-    function isSingleAdIncrement(nextData, prevData) {
-      return nextData.viewsCount >= prevData.viewsCount &&
-        nextData.viewsCount <= prevData.viewsCount + 1 &&
-        nextData.entriesCount >= prevData.entriesCount &&
-        nextData.entriesCount <= prevData.entriesCount + 1 &&
-        nextData.whatsappClicks >= prevData.whatsappClicks &&
-        nextData.whatsappClicks <= prevData.whatsappClicks + 1 &&
-        nextData.instagramClicks >= prevData.instagramClicks &&
-        nextData.instagramClicks <= prevData.instagramClicks + 1 &&
-        (
-          (nextData.viewsCount - prevData.viewsCount) +
-          (nextData.entriesCount - prevData.entriesCount) +
-          (nextData.whatsappClicks - prevData.whatsappClicks) +
-          (nextData.instagramClicks - prevData.instagramClicks)
-        ) == 1;
-    }
-
-    // Connection check document
-    match /test/{docId} {
-      allow get: if docId == 'connection';
+    function isSingleAdCounterIncrement() {
+      return (
+        incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt']) &&
+        incoming().viewsCount == existing().viewsCount + 1
+      ) || (
+        incoming().diff(existing()).affectedKeys().hasOnly(['entriesCount', 'updatedAt']) &&
+        incoming().entriesCount == existing().entriesCount + 1
+      ) || (
+        incoming().diff(existing()).affectedKeys().hasOnly(['whatsappClicks', 'updatedAt']) &&
+        incoming().whatsappClicks == existing().whatsappClicks + 1
+      ) || (
+        incoming().diff(existing()).affectedKeys().hasOnly(['instagramClicks', 'updatedAt']) &&
+        incoming().instagramClicks == existing().instagramClicks + 1
+      );
     }
 
     // Public site configuration (editable exclusively by Admin)
@@ -209,30 +236,53 @@ service cloud.firestore {
 
     // Public follower houses
     match /houses/{houseId} {
-      allow get: if isValidId(houseId) && (existing().isPublic == true || isAdmin());
-      allow list: if resource.data.isPublic == true || isAdmin();
-      allow create: if isValidId(houseId) &&
+      allow get: if isValidId(houseId) && (
+        isAdmin() ||
+        (resource != null && (
+          resource.data.get('isPublic', false) == true ||
+          (isAuthenticated() && resource.data.get('ownerUid', '') == request.auth.uid)
+        ))
+      );
+      allow list: if resource.data.isPublic == true ||
+        (isAuthenticated() && resource.data.ownerUid == request.auth.uid) ||
+        isAdmin();
+      allow create: if isAuthenticated() &&
+        isValidId(houseId) &&
         isValidHouse(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
         incoming().followerConfirmed == true &&
         incoming().isPublic == true &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isAdmin() &&
+      allow update: if isAuthenticated() &&
         isValidId(houseId) &&
         isValidHouse(incoming()) &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time;
-      allow delete: if isAdmin() && isValidId(houseId);
+        incoming().updatedAt == request.time && (
+          (isAdmin() && areImmutableFieldsUnchanged(['ownerUid', 'createdAt'])) ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().followerConfirmed == true &&
+            areImmutableFieldsUnchanged(['ownerUid', 'createdAt', 'followerConfirmed', 'instagramHandle'])
+          )
+        );
+      allow delete: if isAuthenticated() &&
+        isValidId(houseId) && (
+          isAdmin() ||
+          existing().ownerUid == request.auth.uid
+        );
     }
 
-    // Public $25 commercial venues (Admin-only creation, edit, and deletion)
+    // Public commercial venues (Admin-only creation, edit, and deletion)
     match /businesses/{businessId} {
-      allow get: if isValidId(businessId) && (existing().isPublic == true || isAdmin());
+      allow get: if isValidId(businessId) && (
+        isAdmin() ||
+        (resource != null && resource.data.get('isPublic', false) == true)
+      );
       allow list: if resource.data.isPublic == true || isAdmin();
       allow create: if isAdmin() &&
         isValidId(businessId) &&
         isValidBusiness(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
         incoming().isPublic == true &&
         incoming().isActive == true &&
         incoming().createdAt == request.time &&
@@ -241,39 +291,37 @@ service cloud.firestore {
       allow update: if isAdmin() &&
         isValidId(businessId) &&
         isValidBusiness(incoming()) &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
+        areImmutableFieldsUnchanged(['ownerUid', 'createdAt']) &&
         incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(businessId);
     }
 
-    // Commercial Ad Performance Stats (public atomic +1 increments, public single-doc get, admin-only list/reset/delete)
+    // Commercial Ad Performance Stats (null-safe public single-doc get; admin create/reset/delete; authenticated +1 counter increment)
     match /adStats/{businessId} {
-      allow get: if isValidId(businessId) && (existing().businessId == businessId || isAdmin());
+      allow get: if isValidId(businessId) && (
+        isAdmin() ||
+        resource == null ||
+        resource.data.get('businessId', '') == businessId
+      );
       allow list: if isAdmin();
-      allow create: if isValidId(businessId) &&
+      allow create: if isAdmin() &&
+        isValidId(businessId) &&
         isValidAdStat(incoming()) &&
         incoming().businessId == businessId &&
-        incoming().updatedAt == request.time && (
-          isAdmin() ||
-          (
-            incoming().viewsCount <= 1 &&
-            incoming().entriesCount <= 1 &&
-            incoming().whatsappClicks <= 1 &&
-            incoming().instagramClicks <= 1 &&
-            (incoming().viewsCount + incoming().entriesCount + incoming().whatsappClicks + incoming().instagramClicks) <= 1
-          )
-        );
+        incoming().viewsCount == 0 &&
+        incoming().entriesCount == 0 &&
+        incoming().whatsappClicks == 0 &&
+        incoming().instagramClicks == 0 &&
+        incoming().updatedAt == request.time;
       allow update: if isValidId(businessId) &&
         isValidAdStat(incoming()) &&
-        incoming().businessId == existing().businessId &&
+        areImmutableFieldsUnchanged(['businessId']) &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
           (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'viewsCount', 'entriesCount', 'whatsappClicks', 'instagramClicks', 'updatedAt'
-            ]) &&
-            isSingleAdIncrement(incoming(), existing())
+            isAuthenticated() &&
+            exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+            isSingleAdCounterIncrement()
           )
         );
       allow delete: if isAdmin() && isValidId(businessId);
@@ -286,19 +334,12 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(orderId) &&
         isValidBusinessOrder(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
         incoming().businessId == orderId &&
         incoming().createdAt == request.time &&
         existsAfter(/databases/$(database)/documents/businesses/$(orderId));
       allow update: if false;
       allow delete: if isAdmin() && isValidId(orderId);
-    }
-
-    // Admin lookup
-    match /admins/{userId} {
-      allow get: if isVerifiedUser() && isValidId(userId) && (
-        request.auth.uid == userId || isAdmin()
-      );
-      allow list, write: if false;
     }
   }
 }

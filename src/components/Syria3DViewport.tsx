@@ -4,12 +4,10 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { BusinessRecord, GovernorateId, HouseRecord, TimeOfDay } from '../data/syriaData';
 import { buildSyriaMapScene, type SyriaMapHandle } from '../three/syriaMapBuilder';
-import {
-  buildInteriorScene,
-  buildNeighborhoodScene,
-  type CollisionWorld,
-  type InteriorHandle,
-  type NeighborhoodHandle,
+import type {
+  CollisionWorld,
+  InteriorHandle,
+  NeighborhoodHandle,
 } from '../three/neighborhoodBuilder';
 import {
   animateHumanCharacter,
@@ -17,6 +15,19 @@ import {
   type HumanCharacterHandle,
 } from '../three/humanCharacter';
 import { soundEngine } from '../utils/soundEffects';
+
+let neighborhoodBuilderPromise: Promise<typeof import('../three/neighborhoodBuilder')> | null = null;
+let cachedNeighborhoodBuilder: typeof import('../three/neighborhoodBuilder') | null = null;
+
+function loadNeighborhoodBuilder(): Promise<typeof import('../three/neighborhoodBuilder')> {
+  if (!neighborhoodBuilderPromise) {
+    neighborhoodBuilderPromise = import('../three/neighborhoodBuilder').then((mod) => {
+      cachedNeighborhoodBuilder = mod;
+      return mod;
+    });
+  }
+  return neighborhoodBuilderPromise;
+}
 
 export type SceneMode = 'map' | 'neighborhood' | 'interior';
 
@@ -39,6 +50,7 @@ interface Syria3DViewportProps {
   businesses: BusinessRecord[];
   timeOfDay: TimeOfDay;
   walkMode: boolean;
+  liteMode?: boolean;
   interiorTarget: SelectedInteriorTarget | null;
   focusEntityId: string | null;
   resetCameraSignal?: number;
@@ -243,6 +255,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   businesses,
   timeOfDay,
   walkMode,
+  liteMode = false,
   interiorTarget,
   focusEntityId,
   resetCameraSignal = 0,
@@ -258,6 +271,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
   const [webglError, setWebglError] = useState(false);
+  const [loadingScene, setLoadingScene] = useState(false);
 
   const propsRef = useRef({
     sceneMode,
@@ -267,6 +281,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     businesses,
     timeOfDay,
     walkMode,
+    liteMode,
     interiorTarget,
     focusEntityId,
     governorateSubtitles,
@@ -283,6 +298,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     businesses,
     timeOfDay,
     walkMode,
+    liteMode,
     interiorTarget,
     focusEntityId,
     governorateSubtitles,
@@ -297,6 +313,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     updateLighting: () => void;
     flyToEntity: (entityId: string) => void;
     setWalkState: (walking: boolean) => void;
+    setLiteMode: (lite: boolean) => void;
     resetCameraView: () => void;
     zoomCamera: (dir: -1 | 1) => void;
     triggerJump: () => void;
@@ -316,11 +333,13 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
+    const initialLite = isSoftwareGl || propsRef.current.liteMode;
+
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
-        powerPreference: 'high-performance',
+        antialias: !initialLite,
+        powerPreference: initialLite ? 'low-power' : 'high-performance',
       });
     } catch {
       setWebglError(true);
@@ -329,22 +348,29 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.setPixelRatio(initialLite ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !initialLite;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
 
-    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+    const maxAnisotropy = initialLite ? 1 : renderer.capabilities.getMaxAnisotropy();
 
     const scene = new THREE.Scene();
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    roomEnv.dispose();
-    pmremGenerator.dispose();
+    let envTarget: THREE.WebGLRenderTarget | null = null;
+    const ensureEnvironmentTexture = () => {
+      if (envTarget) return envTarget.texture;
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+      roomEnv.dispose();
+      pmremGenerator.dispose();
+      return envTarget.texture;
+    };
+    if (!initialLite) {
+      scene.environment = ensureEnvironmentTexture();
+    }
 
     const getResponsiveFov = (w: number, h: number) => {
       const ratio = w / Math.max(1, h);
@@ -387,7 +413,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
 
     const sunLight = new THREE.DirectionalLight(0xfff3db, 2.1);
     sunLight.position.set(42, 60, 36);
-    sunLight.castShadow = !isSoftwareGl;
+    sunLight.castShadow = !initialLite;
     sunLight.shadow.mapSize.set(1024, 1024);
     sunLight.shadow.camera.near = 5;
     sunLight.shadow.camera.far = 210;
@@ -408,6 +434,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     humanHandle.root.visible = false;
     scene.add(humanHandle.root);
 
+    let disposed = false;
     let mapHandle: SyriaMapHandle | null = null;
     let hoodHandle: NeighborhoodHandle | null = null;
     let interiorHandle: InteriorHandle | null = null;
@@ -644,6 +671,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       const isNarrow = curAspect < 0.85;
 
       if (mode === 'map') {
+        setLoadingScene(false);
         humanHandle.root.visible = false;
         mapHandle = buildSyriaMapScene(hList, bList, maxAnisotropy, govSubs || {});
         scene.add(mapHandle.group);
@@ -658,7 +686,24 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
           );
         }
       } else if (mode === 'neighborhood') {
-        hoodHandle = buildNeighborhoodScene(govId, hoodId, hList, bList, tod, maxAnisotropy);
+        if (!cachedNeighborhoodBuilder) {
+          lastDataSignature = '';
+          lastWorldKey = '';
+          setLoadingScene(true);
+          void loadNeighborhoodBuilder()
+            .then(() => {
+              if (!disposed) {
+                setLoadingScene(false);
+                rebuildWorld();
+              }
+            })
+            .catch(() => {
+              if (!disposed) setLoadingScene(false);
+            });
+          return;
+        }
+        setLoadingScene(false);
+        hoodHandle = cachedNeighborhoodBuilder.buildNeighborhoodScene(govId, hoodId, hList, bList, tod, maxAnisotropy);
         scene.add(hoodHandle.group);
         activeRaycastTargets = hoodHandle.raycastTargets;
         controls.maxDistance = Math.max(175, hoodHandle.walkHalfSpan + 95);
@@ -702,6 +747,23 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
           }
         }
       } else if (mode === 'interior' && target) {
+        if (!cachedNeighborhoodBuilder) {
+          lastDataSignature = '';
+          lastWorldKey = '';
+          setLoadingScene(true);
+          void loadNeighborhoodBuilder()
+            .then(() => {
+              if (!disposed) {
+                setLoadingScene(false);
+                rebuildWorld();
+              }
+            })
+            .catch(() => {
+              if (!disposed) setLoadingScene(false);
+            });
+          return;
+        }
+        setLoadingScene(false);
         const entity =
           target.kind === 'house'
             ? {
@@ -713,7 +775,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
                 data: bList.find((x) => x.id === target.id) || bList[0],
               };
         if (entity.data) {
-          interiorHandle = buildInteriorScene(entity, maxAnisotropy);
+          interiorHandle = cachedNeighborhoodBuilder.buildInteriorScene(entity, maxAnisotropy);
           scene.add(interiorHandle.group);
         }
         humanHandle.root.visible = true;
@@ -819,7 +881,16 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       }
     };
 
-    engineRef.current = { rebuildWorld, updateLighting, flyToEntity, setWalkState, resetCameraView, zoomCamera, triggerJump };
+    const setLiteMode = (lite: boolean) => {
+      const effectiveLite = isSoftwareGl || lite;
+      renderer.setPixelRatio(effectiveLite ? 1 : Math.min(window.devicePixelRatio, 2));
+      renderer.shadowMap.enabled = !effectiveLite;
+      sunLight.castShadow = !effectiveLite;
+      renderer.shadowMap.needsUpdate = true;
+      scene.environment = effectiveLite ? null : ensureEnvironmentTexture();
+    };
+
+    engineRef.current = { rebuildWorld, updateLighting, flyToEntity, setWalkState, setLiteMode, resetCameraView, zoomCamera, triggerJump };
     rebuildWorld();
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1084,7 +1155,6 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
 
     const clock = new THREE.Clock();
     let frameId = 0;
-    let disposed = false;
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -1430,13 +1500,17 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       resizeObserver?.disconnect();
       clearCurrentWorld();
       humanHandle.dispose();
-      envTarget.dispose();
+      envTarget?.dispose();
       renderer.dispose();
       if (canvasEl.parentNode === container) {
         container.removeChild(canvasEl);
       }
     };
   }, [walkJoystickRef]);
+
+  useEffect(() => {
+    engineRef.current?.setLiteMode(liteMode);
+  }, [liteMode]);
 
   useEffect(() => {
     engineRef.current?.rebuildWorld();
@@ -1481,6 +1555,18 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0b1220]">
       <div ref={mountRef} className="h-full w-full" />
+      {loadingScene && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#0b1220]/70 backdrop-blur-[2px]"
+        >
+          <div className="flex items-center gap-2.5 rounded-xl border border-amber-400/40 bg-[#0e141d]/95 px-4 py-2.5 text-xs font-bold text-amber-300 shadow-2xl sm:text-sm">
+            <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-amber-400" />
+            <span>جارٍ تحميل الحي ثلاثي الأبعاد...</span>
+          </div>
+        </div>
+      )}
       {(contextLost || webglError) && (
         <div className="absolute inset-0 flex items-center justify-center bg-[#0e131a]/92 p-6 text-center">
           <div className="max-w-sm rounded-xl border border-amber-500/30 bg-[#151c26] p-6">
