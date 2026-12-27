@@ -6,7 +6,6 @@ interface NeighborhoodMiniMapProps {
   layout: MiniMapLayout | null;
   playerPoseRef: React.MutableRefObject<PlayerPose>;
   neighborhoodLabel: string;
-  liteMode?: boolean;
   onSelectMarker: (marker: MiniMapMarker) => void;
 }
 
@@ -14,7 +13,6 @@ export const NeighborhoodMiniMap: React.FC<NeighborhoodMiniMapProps> = ({
   layout,
   playerPoseRef,
   neighborhoodLabel,
-  liteMode = false,
   onSelectMarker,
 }) => {
   const [collapsed, setCollapsed] = useState(() =>
@@ -30,13 +28,13 @@ export const NeighborhoodMiniMap: React.FC<NeighborhoodMiniMapProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = liteMode ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = size * dpr;
     canvas.height = size * dpr;
 
     let rafId = 0;
     let lastDraw = 0;
-    const intervalMs = liteMode ? 140 : 85;
+    const intervalMs = 85;
     const span = Math.max(40, layout.halfSpan * 1.06);
 
     const toCanvasX = (wx: number) => ((wx / span) * 0.45 + 0.5) * size;
@@ -133,7 +131,7 @@ export const NeighborhoodMiniMap: React.FC<NeighborhoodMiniMapProps> = ({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [collapsed, layout, liteMode, playerPoseRef]);
+  }, [collapsed, layout, playerPoseRef]);
 
   if (!layout) return null;
 

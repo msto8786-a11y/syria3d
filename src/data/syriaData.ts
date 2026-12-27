@@ -112,7 +112,7 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   siteTitle: 'سوريا 3D',
   mapBannerText: 'اختر محافظتك على الخريطة واستكشف أشهر المعالم والأحياء السورية',
   announcementText: '',
-  officialInstagram: '@qaryatnaa',
+  officialInstagram: '@Syria3d.sy',
   adPackagePriceUsd: 25,
   adContactWhatsapp: '+963944112233',
   defaultTimeOfDay: 'day',

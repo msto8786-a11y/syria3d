@@ -14,7 +14,6 @@ import {
   persistentMultipleTabManager,
   doc,
   getDoc,
-  getDocs,
   getDocFromServer,
   collection,
   query,
@@ -190,27 +189,8 @@ function parseSiteConfigData(d: DocumentData): SiteConfig {
   };
 }
 
-export function subscribeSiteConfig(
-  onData: (config: SiteConfig) => void,
-  options?: { liteMode?: boolean },
-): Unsubscribe {
+export function subscribeSiteConfig(onData: (config: SiteConfig) => void): Unsubscribe {
   const ref = doc(db, 'siteConfig', 'main');
-  if (options?.liteMode) {
-    let active = true;
-    void getDoc(ref)
-      .then((snap) => {
-        if (!active) return;
-        onData(snap.exists() ? parseSiteConfigData(snap.data()) : DEFAULT_SITE_CONFIG);
-      })
-      .catch((err) => {
-        if (!active) return;
-        console.warn('Site config read fallback:', err);
-        onData(DEFAULT_SITE_CONFIG);
-      });
-    return () => {
-      active = false;
-    };
-  }
   return onSnapshot(
     ref,
     (snap) => {
@@ -271,29 +251,9 @@ function mapHouseDoc(d: QueryDocumentSnapshot<DocumentData>): HouseRecord {
 export function subscribePublicHouses(
   onData: (houses: HouseRecord[]) => void,
   onErr: (error: Error) => void,
-  options?: { liteMode?: boolean },
 ): Unsubscribe {
   const path = 'houses';
   const q = query(collection(db, path), where('isPublic', '==', true));
-  if (options?.liteMode) {
-    let active = true;
-    void getDocs(q)
-      .then((snapshot) => {
-        if (!active) return;
-        onData(snapshot.docs.map(mapHouseDoc));
-      })
-      .catch((error) => {
-        if (!active) return;
-        try {
-          handleFirestoreError(error, OperationType.LIST, path);
-        } catch (wrapped) {
-          onErr(wrapped as Error);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }
   return onSnapshot(
     q,
     (snapshot) => {
@@ -334,29 +294,9 @@ function mapBusinessDoc(d: QueryDocumentSnapshot<DocumentData>): BusinessRecord 
 export function subscribePublicBusinesses(
   onData: (businesses: BusinessRecord[]) => void,
   onErr: (error: Error) => void,
-  options?: { liteMode?: boolean },
 ): Unsubscribe {
   const path = 'businesses';
   const q = query(collection(db, path), where('isPublic', '==', true));
-  if (options?.liteMode) {
-    let active = true;
-    void getDocs(q)
-      .then((snapshot) => {
-        if (!active) return;
-        onData(snapshot.docs.map(mapBusinessDoc));
-      })
-      .catch((error) => {
-        if (!active) return;
-        try {
-          handleFirestoreError(error, OperationType.LIST, path);
-        } catch (wrapped) {
-          onErr(wrapped as Error);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }
   return onSnapshot(
     q,
     (snapshot) => {
@@ -773,7 +713,6 @@ export function subscribeHouseSalams(
   houseId: string,
   currentUid: string | null,
   onData: (summary: HouseSalamSummary) => void,
-  options?: { liteMode?: boolean },
 ): Unsubscribe {
   const safeId = houseId.replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
   const empty: HouseSalamSummary = { count: 0, hasSaidSalam: false };
@@ -782,23 +721,6 @@ export function subscribeHouseSalams(
     return () => {};
   }
   const colRef = collection(db, 'houseInteractions', safeId, 'salams');
-  if (options?.liteMode) {
-    let active = true;
-    void getDocs(colRef)
-      .then((snap) => {
-        if (!active) return;
-        onData({
-          count: snap.size,
-          hasSaidSalam: Boolean(currentUid && snap.docs.some((d) => d.id === currentUid)),
-        });
-      })
-      .catch(() => {
-        if (active) onData(empty);
-      });
-    return () => {
-      active = false;
-    };
-  }
   return onSnapshot(
     colRef,
     (snap) => {

@@ -49,7 +49,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   isOpen,
   initialGovId,
   initialNeighborhoodId,
-  officialInstagram = '@qaryatnaa',
+  officialInstagram = '@Syria3d.sy',
   onClose,
   onSubmitHouse,
 }) => {
@@ -85,7 +85,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
   if (!isOpen) return null;
 
-  const cleanOfficialIg = officialInstagram.replace(/^@/, '').trim() || 'qaryatnaa';
+  const cleanOfficialIg = officialInstagram.replace(/^@/, '').trim() || 'Syria3d.sy';
   const officialIgUrl = `https://www.instagram.com/${encodeURIComponent(cleanOfficialIg)}/`;
 
   const normalizedInput = instagramHandle.trim().replace(/^@+/, '').toLowerCase();

@@ -158,7 +158,7 @@ export const AdminPortalPage: React.FC<AdminPortalPageProps> = ({
             <div>
               <h1 className="font-display text-lg font-bold text-white">بوابة إدارة الموقع</h1>
               <p className="text-xs text-slate-400" dir="ltr">
-                /admin · Google Sign-In
+                Private Portal · Google Sign-In
               </p>
             </div>
           </div>

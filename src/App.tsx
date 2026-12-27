@@ -12,7 +12,6 @@ import {
   RotateCcw,
   Search,
   Share2,
-  ShieldCheck,
   SlidersHorizontal,
   Sun,
   Sunset,
@@ -20,7 +19,6 @@ import {
   VolumeX,
   WifiOff,
   X,
-  Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -93,7 +91,7 @@ const NeighborhoodMiniMap = lazy(() =>
 );
 
 const USER_HOUSE_CACHE_KEY = 'syria3d_user_house_cache';
-const LITE_MODE_STORAGE_KEY = 'syria3d_lite_mode';
+const PRIVATE_ADMIN_PATH = '/portal-syria3d-mgmt-742';
 
 interface InitialDeepLink {
   govId: GovernorateId;
@@ -124,24 +122,6 @@ function parseInitialDeepLink(): InitialDeepLink | null {
   } catch {
     return null;
   }
-}
-
-function detectInitialLiteMode(): boolean {
-  try {
-    const saved = localStorage.getItem(LITE_MODE_STORAGE_KEY);
-    if (saved === '1') return true;
-    if (saved === '0') return false;
-    const nav = navigator as Navigator & {
-      connection?: { saveData?: boolean; effectiveType?: string };
-    };
-    if (nav.connection?.saveData) return true;
-    if (nav.connection?.effectiveType && ['slow-2g', '2g', '3g'].includes(nav.connection.effectiveType)) {
-      return true;
-    }
-  } catch {
-    // Ignore storage/navigator errors
-  }
-  return false;
 }
 
 function loadCachedUserHouse(): HouseRecord | null {
@@ -178,11 +158,7 @@ function loadCachedUserHouse(): HouseRecord | null {
 
 function isAdminPath(pathname: string): boolean {
   if (typeof window === 'undefined') return false;
-  return (
-    pathname.replace(/\/+$/, '') === '/admin' ||
-    window.location.search.includes('admin') ||
-    window.location.hash.includes('admin')
-  );
+  return pathname.replace(/\/+$/, '') === PRIVATE_ADMIN_PATH;
 }
 
 function MainApp() {
@@ -218,7 +194,6 @@ function MainApp() {
   const [nearbyEntity, setNearbyEntity] = useState<NearbyEntityHint | null>(null);
   const [miniMapLayout, setMiniMapLayout] = useState<MiniMapLayout | null>(null);
   const [soundMuted, setSoundMuted] = useState(false);
-  const [liteMode, setLiteMode] = useState<boolean>(() => detectInitialLiteMode());
   const [isOffline, setIsOffline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? !navigator.onLine : false,
   );
@@ -266,14 +241,7 @@ function MainApp() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const enterAdminPortal = useCallback(() => {
-    sessionStorage.setItem('syria3d_in_admin', 'true');
-    window.history.pushState({}, '', '/admin');
-    setIsAdminRoute(true);
-  }, []);
-
   const exitAdminPortal = useCallback(() => {
-    sessionStorage.setItem('syria3d_in_admin', 'false');
     window.history.pushState({}, '', '/');
     setIsAdminRoute(false);
     setSceneMode('map');
@@ -287,56 +255,33 @@ function MainApp() {
     }, 3800);
   }, []);
 
-  const toggleLiteMode = useCallback(() => {
-    soundEngine.playUiClick();
-    setLiteMode((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(LITE_MODE_STORAGE_KEY, next ? '1' : '0');
-      } catch {
-        // Ignore storage errors
-      }
-      showToast(
-        next
-          ? 'تم تفعيل وضع توفير الإنترنت والأداء الخفيف'
-          : 'تم تفعيل وضع الجودة الكاملة والتحديث المباشر',
-      );
-      return next;
-    });
-  }, [showToast]);
-
   useEffect(() => {
     const unsubAuth = subscribeAuth(setUser);
-    const unsubCfg = subscribeSiteConfig(
-      (cfg) => {
-        setSiteConfig(cfg);
-        setTimeOfDay(cfg.defaultTimeOfDay);
-      },
-      { liteMode },
-    );
+    const unsubCfg = subscribeSiteConfig((cfg) => {
+      setSiteConfig(cfg);
+      setTimeOfDay(cfg.defaultTimeOfDay);
+    });
     return () => {
       unsubAuth();
       unsubCfg();
     };
-  }, [liteMode]);
+  }, []);
 
   useEffect(() => {
     if (!shouldLoadCommunityData) return;
     const unsubHouses = subscribePublicHouses(
       (list) => setDbHouses(list),
       (err) => console.error(err),
-      { liteMode },
     );
     const unsubBiz = subscribePublicBusinesses(
       (list) => setDbBusinesses(list),
       (err) => console.error(err),
-      { liteMode },
     );
     return () => {
       unsubHouses();
       unsubBiz();
     };
-  }, [shouldLoadCommunityData, liteMode]);
+  }, [shouldLoadCommunityData]);
 
   useEffect(() => {
     if (!isAdminSessionActive) {
@@ -709,7 +654,6 @@ function MainApp() {
         businesses={businesses}
         timeOfDay={timeOfDay}
         walkMode={walkMode}
-        liteMode={liteMode}
         interiorTarget={interiorTarget}
         focusEntityId={focusEntityId}
         resetCameraSignal={resetCameraSignal}
@@ -732,7 +676,6 @@ function MainApp() {
             layout={miniMapLayout}
             playerPoseRef={playerPoseRef}
             neighborhoodLabel={activeNeighborhoodLabel}
-            liteMode={liteMode}
             onSelectMarker={handleSelectMiniMapMarker}
           />
         </Suspense>
@@ -827,17 +770,6 @@ function MainApp() {
                 </button>
               </>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playUiClick();
-                enterAdminPortal();
-              }}
-              className="hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 text-amber-400 font-semibold"
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>لوحة الأدمن</span>
-            </button>
           </nav>
 
           {/* Zone 3: Back to Map + Controls + Sound + Search */}
@@ -877,20 +809,6 @@ function MainApp() {
 
             <button
               type="button"
-              onClick={toggleLiteMode}
-              aria-label={liteMode ? 'إيقاف وضع توفير الإنترنت' : 'تفعيل وضع توفير الإنترنت'}
-              title={liteMode ? 'وضع توفير الإنترنت مفعّل' : 'تفعيل وضع توفير الإنترنت'}
-              className={`flex h-[38px] w-[38px] items-center justify-center rounded-lg border transition-colors ${
-                liteMode
-                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
-                  : 'border-white/15 bg-[#18212e] text-slate-200 hover:text-white'
-              }`}
-            >
-              <Zap className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
               onClick={toggleSound}
               aria-label={soundMuted ? 'تشغيل الصوت' : 'كتم الصوت'}
               className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-white/15 bg-[#18212e] text-slate-200 hover:text-white"
@@ -909,19 +827,6 @@ function MainApp() {
               className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-white/15 bg-[#18212e] text-slate-200 hover:text-white"
             >
               <Search className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playUiClick();
-                enterAdminPortal();
-              }}
-              aria-label="لوحة تحكم الأدمن"
-              title="لوحة تحكم الأدمن (/admin)"
-              className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 hover:text-white"
-            >
-              <ShieldCheck className="h-4 w-4" />
             </button>
           </div>
         </header>
@@ -1136,41 +1041,13 @@ function MainApp() {
                 </>
               )}
             </div>
-
-            <div className="border-t border-white/10 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiClick();
-                  setTopMenuOpen(false);
-                  enterAdminPortal();
-                }}
-                className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25"
-              >
-                <ShieldCheck className="h-4 w-4 text-amber-400" />
-                <span>الدخول إلى لوحة تحكم الأدمن (/admin)</span>
-              </button>
-            </div>
           </div>
         </div>
       )}
 
-      {/* Syria Map Landing Screen: Floating Quick Access Controls */}
+      {/* Syria Map Landing Screen: Floating Quick Directory Button */}
       {sceneMode === 'map' && (
         <div className="pointer-events-auto absolute top-[max(0.85rem,env(safe-area-inset-top))] left-3 z-20 flex flex-wrap items-center gap-1.5 sm:left-6 sm:gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              soundEngine.playUiClick();
-              enterAdminPortal();
-            }}
-            aria-label="لوحة تحكم الأدمن"
-            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-[#0e141d]/95 px-3 py-1.5 text-xs font-bold text-amber-300 shadow-xl hover:border-amber-400 hover:bg-[#18212e] hover:text-white"
-          >
-            <ShieldCheck className="h-4 w-4 text-amber-400" />
-            <span>لوحة الأدمن</span>
-          </button>
-
           <button
             type="button"
             onClick={() => {
@@ -1178,26 +1055,11 @@ function MainApp() {
               setDirectoryState({ open: true, tab: 'all' });
             }}
             aria-label="دليل سريع نصي"
-            title="تصفح المحافظات والمحلات نصياً بأقل استهلاك للإنترنت"
-            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#0e141d]/95 px-2.5 py-1.5 text-xs font-semibold text-slate-200 shadow-xl hover:border-amber-400/50 hover:bg-[#18212e] hover:text-white"
+            title="تصفح المحافظات والمحلات والبيوت"
+            className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-[#0e141d]/95 px-3 py-1.5 text-xs font-semibold text-slate-200 shadow-xl hover:border-amber-400/50 hover:bg-[#18212e] hover:text-white"
           >
             <Search className="h-3.5 w-3.5 text-amber-300" />
-            <span className="hidden sm:inline">دليل سريع</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleLiteMode}
-            aria-label={liteMode ? 'إيقاف وضع توفير الإنترنت' : 'تفعيل وضع توفير الإنترنت'}
-            title={liteMode ? 'وضع توفير الإنترنت مفعّل (أداء أسرع وبيانات أقل)' : 'تفعيل وضع توفير الإنترنت'}
-            className={`flex min-h-[38px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold shadow-xl transition-colors ${
-              liteMode
-                ? 'border-emerald-400/50 bg-emerald-950/90 text-emerald-300'
-                : 'border-white/15 bg-[#0e141d]/95 text-slate-200 hover:bg-[#18212e] hover:text-white'
-            }`}
-          >
-            <Zap className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{liteMode ? 'توفير مفعّل' : 'وضع خفيف'}</span>
+            <span>دليل سريع</span>
           </button>
         </div>
       )}
@@ -1377,7 +1239,6 @@ function MainApp() {
           <EntityInspectorModal
             selected={selectedEntity}
             user={user}
-            liteMode={liteMode}
             onClose={() => setSelectedEntity(null)}
             onEnterInterior={handleEnterInterior}
             onShareEntity={handleShareEntity}

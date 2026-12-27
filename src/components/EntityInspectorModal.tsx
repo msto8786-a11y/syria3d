@@ -38,7 +38,6 @@ interface EntityInspectorModalProps {
     | { kind: 'business'; data: BusinessRecord }
     | null;
   user: User | null;
-  liteMode?: boolean;
   onClose: () => void;
   onEnterInterior: (kind: 'house' | 'business', id: string) => void;
   onDeleteEntity: (kind: 'house' | 'business', id: string) => Promise<void>;
@@ -55,7 +54,6 @@ interface EntityInspectorModalProps {
 export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
   selected,
   user,
-  liteMode = false,
   onClose,
   onEnterInterior,
   onDeleteEntity,
@@ -91,11 +89,9 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
       setSalamSummary({ count: 0, hasSaidSalam: false });
       return;
     }
-    const unsub = subscribeHouseSalams(selectedHouseId, user?.uid ?? null, setSalamSummary, {
-      liteMode,
-    });
+    const unsub = subscribeHouseSalams(selectedHouseId, user?.uid ?? null, setSalamSummary);
     return () => unsub();
-  }, [selectedHouseId, user?.uid, liteMode]);
+  }, [selectedHouseId, user?.uid]);
 
   if (!selected) return null;
 

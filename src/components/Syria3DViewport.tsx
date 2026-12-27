@@ -70,7 +70,6 @@ interface Syria3DViewportProps {
   businesses: BusinessRecord[];
   timeOfDay: TimeOfDay;
   walkMode: boolean;
-  liteMode?: boolean;
   interiorTarget: SelectedInteriorTarget | null;
   focusEntityId: string | null;
   resetCameraSignal?: number;
@@ -277,7 +276,6 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   businesses,
   timeOfDay,
   walkMode,
-  liteMode = false,
   interiorTarget,
   focusEntityId,
   resetCameraSignal = 0,
@@ -305,7 +303,6 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     businesses,
     timeOfDay,
     walkMode,
-    liteMode,
     interiorTarget,
     focusEntityId,
     governorateSubtitles,
@@ -324,7 +321,6 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     businesses,
     timeOfDay,
     walkMode,
-    liteMode,
     interiorTarget,
     focusEntityId,
     governorateSubtitles,
@@ -341,7 +337,6 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     updateLighting: () => void;
     flyToEntity: (entityId: string) => void;
     setWalkState: (walking: boolean) => void;
-    setLiteMode: (lite: boolean) => void;
     resetCameraView: () => void;
     zoomCamera: (dir: -1 | 1) => void;
     triggerJump: () => void;
@@ -361,13 +356,11 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
-    const initialLite = isSoftwareGl || propsRef.current.liteMode;
-
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !initialLite,
-        powerPreference: initialLite ? 'low-power' : 'high-performance',
+        antialias: !isSoftwareGl,
+        powerPreference: 'high-performance',
       });
     } catch {
       setWebglError(true);
@@ -376,29 +369,22 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    renderer.setPixelRatio(initialLite ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = !initialLite;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
 
-    const maxAnisotropy = initialLite ? 1 : renderer.capabilities.getMaxAnisotropy();
+    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
 
     const scene = new THREE.Scene();
-    let envTarget: THREE.WebGLRenderTarget | null = null;
-    const ensureEnvironmentTexture = () => {
-      if (envTarget) return envTarget.texture;
-      const pmremGenerator = new THREE.PMREMGenerator(renderer);
-      const roomEnv = new RoomEnvironment();
-      envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
-      roomEnv.dispose();
-      pmremGenerator.dispose();
-      return envTarget.texture;
-    };
-    if (!initialLite) {
-      scene.environment = ensureEnvironmentTexture();
-    }
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    roomEnv.dispose();
+    pmremGenerator.dispose();
 
     const getResponsiveFov = (w: number, h: number) => {
       const ratio = w / Math.max(1, h);
@@ -441,7 +427,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
 
     const sunLight = new THREE.DirectionalLight(0xfff3db, 2.1);
     sunLight.position.set(42, 60, 36);
-    sunLight.castShadow = !initialLite;
+    sunLight.castShadow = !isSoftwareGl;
     sunLight.shadow.mapSize.set(1024, 1024);
     sunLight.shadow.camera.near = 5;
     sunLight.shadow.camera.far = 210;
@@ -938,16 +924,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       }
     };
 
-    const setLiteMode = (lite: boolean) => {
-      const effectiveLite = isSoftwareGl || lite;
-      renderer.setPixelRatio(effectiveLite ? 1 : Math.min(window.devicePixelRatio, 2));
-      renderer.shadowMap.enabled = !effectiveLite;
-      sunLight.castShadow = !effectiveLite;
-      renderer.shadowMap.needsUpdate = true;
-      scene.environment = effectiveLite ? null : ensureEnvironmentTexture();
-    };
-
-    engineRef.current = { rebuildWorld, updateLighting, flyToEntity, setWalkState, setLiteMode, resetCameraView, zoomCamera, triggerJump };
+    engineRef.current = { rebuildWorld, updateLighting, flyToEntity, setWalkState, resetCameraView, zoomCamera, triggerJump };
     rebuildWorld();
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1566,17 +1543,13 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       resizeObserver?.disconnect();
       clearCurrentWorld();
       humanHandle.dispose();
-      envTarget?.dispose();
+      envTarget.dispose();
       renderer.dispose();
       if (canvasEl.parentNode === container) {
         container.removeChild(canvasEl);
       }
     };
   }, [walkJoystickRef]);
-
-  useEffect(() => {
-    engineRef.current?.setLiteMode(liteMode);
-  }, [liteMode]);
 
   useEffect(() => {
     engineRef.current?.rebuildWorld();
