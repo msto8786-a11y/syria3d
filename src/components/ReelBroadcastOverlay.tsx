@@ -24,7 +24,7 @@ function easeOutBack(u: number): number {
 }
 
 function renderIsolatedText(text: string, highlight?: string): React.ReactNode {
-  const tokenRegex = /(@[A-Za-z0-9._-]+|\+?[0-9][0-9,.:%]*)/g;
+  const tokenRegex = /(@[A-Za-z0-9._-]+|[A-Za-z0-9][A-Za-z0-9._:+%-]*[A-Za-z0-9]|[0-9]+)/g;
   const renderPart = (segment: string, keyPrefix: string) => {
     const parts = segment.split(tokenRegex);
     return parts.map((part, idx) => {
@@ -292,12 +292,13 @@ export const ReelBroadcastOverlay: React.FC<ReelBroadcastOverlayProps> = ({
   const beatElapsed = activeBeat ? Math.max(0, t - activeBeat.start) : 0;
   const beatRemaining = activeBeat ? Math.max(0, activeBeat.end - t) : 0;
 
-  // Big word animation (0.30s backOut in, 0.20s out)
+  // Big word animation: visible immediately at t=0 on Beat 1 (bright Frame 0 hook!), 0.30s backOut in on later beats
   const hasBigWord = Boolean(activeBeat?.bigWord);
-  const bigIn = hasBigWord ? easeOutBack(beatElapsed / 0.3) : 0;
+  const isFirstBeat = Boolean(activeBeat && activeBeat.start <= 0.001);
+  const bigIn = hasBigWord ? (isFirstBeat ? 0.94 + 0.06 * easeOutBack(beatElapsed / 0.28) : easeOutBack(beatElapsed / 0.3)) : 0;
   const bigOut = hasBigWord ? clamp01(beatRemaining / 0.2) : 0;
-  const bigAlpha = hasBigWord ? clamp01(beatElapsed / 0.14) * bigOut : 0;
-  const bigScale = hasBigWord ? 0.72 + 0.28 * bigIn : 1;
+  const bigAlpha = hasBigWord ? (isFirstBeat ? bigOut : clamp01(beatElapsed / 0.14) * bigOut) : 0;
+  const bigScale = hasBigWord ? (isFirstBeat ? bigIn : 0.72 + 0.28 * bigIn) : 1;
 
   // Caption pill animation (hidden while #big is active)
   const hasCaption = Boolean(!hasBigWord && activeBeat?.caption);

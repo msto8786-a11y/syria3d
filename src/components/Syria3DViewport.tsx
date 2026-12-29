@@ -1019,17 +1019,21 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
         const rx = runnerGov.mapPos[0] * 1.38;
         const rz = runnerGov.mapPos[1] * 1.38;
 
+        // Visual centroid of the 8 active Syrian governorates on the 3D map
+        const cx = -6.2;
+        const cz = -0.6;
+
         // 4 smoothstep beats with controlled 18-48° arcs (never >55° per beat)
         const b1 = smoothstep(0.0, 0.24, p);
         const b2 = smoothstep(0.24, 0.56, p);
         const b3 = smoothstep(0.56, 0.80, p);
         const b4 = smoothstep(0.80, 1.0, p);
 
-        // Target path: Syria center -> #1 Leading Gov Crown -> #2 Challenger -> Wide Syria Hero
+        // Target path: 8-Gov Syria center -> #1 Leading Gov Crown -> #2 Challenger -> Wide Syria Hero
         const tx =
           THREE.MathUtils.lerp(
-            THREE.MathUtils.lerp(THREE.MathUtils.lerp(0, lx, b2), rx, b3),
-            0,
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(cx, lx, b2), rx, b3),
+            cx,
             b4,
           );
         const ty =
@@ -1040,25 +1044,25 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
           );
         const tz =
           THREE.MathUtils.lerp(
-            THREE.MathUtils.lerp(THREE.MathUtils.lerp(1.2, lz, b2), rz, b3),
-            1.4,
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(cz, lz, b2), rz, b3),
+            cz,
             b4,
           );
 
         const radius =
           THREE.MathUtils.lerp(
-            THREE.MathUtils.lerp(THREE.MathUtils.lerp(46, 38, b1), 17.5, b2),
-            THREE.MathUtils.lerp(20.5, 44, b4),
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(40, 33, b1), 17.5, b2),
+            THREE.MathUtils.lerp(20.0, 39, b4),
             b3,
           );
         const height =
           THREE.MathUtils.lerp(
-            THREE.MathUtils.lerp(THREE.MathUtils.lerp(36, 29, b1), 13.8, b2),
-            THREE.MathUtils.lerp(15.5, 34, b4),
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(31, 25, b1), 14.0, b2),
+            THREE.MathUtils.lerp(15.5, 30, b4),
             b3,
           );
-        // Gentle controlled orbit sweep (~0.45 rad + 0.65 rad + 0.40 rad + 0.35 rad across 4 beats)
-        const ang = -0.32 + b1 * 0.42 + b2 * 0.68 + b3 * 0.42 + b4 * 0.34;
+        // Controlled balanced orbit centered on the governorates
+        const ang = 0.06 + b1 * 0.34 + b2 * 0.56 + b3 * 0.38 + b4 * 0.28;
 
         controls.target.set(tx, ty, tz);
         camera.position.set(tx + Math.sin(ang) * radius, height, tz + Math.cos(ang) * radius);

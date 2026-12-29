@@ -106,13 +106,14 @@ def build_cover_html(bg_data_url: str, title: str, subline: str, handle: str, fo
     margin-top: 34px;
     background: #ffd27a;
     color: #1f160d;
-    font-size: 52px;
+    font-size: 44px;
     font-weight: 900;
     line-height: 1.2;
-    padding: 16px 40px;
+    padding: 16px 38px;
     border-radius: 999px;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-    max-width: 880px;
+    max-width: 900px;
+    white-space: nowrap;
   }}
   #handle {{
     position: absolute;
