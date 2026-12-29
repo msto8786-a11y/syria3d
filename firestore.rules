@@ -1,37 +1,51 @@
 rules_version = '2';
 
 // Assumed Data Model:
-// - Collection siteConfig (ID: 'main'): siteTitle (string <= 60), mapBannerText (string <= 200),
+// - Collection siteConfig (ID: 'main'): siteTitle (string 1..60), mapBannerText (string 1..200),
 //   announcementText (optional string <= 250), officialInstagram (string <= 80),
 //   adContactWhatsapp (string <= 40), adPackagePriceUsd (int 1..10000),
-//   defaultTimeOfDay ('day'|'sunset'|'night'), hiddenSeedIds (optional list <= 100),
+//   defaultTimeOfDay ('day'|'sunset'|'night'), hiddenSeedIds (optional list <= 10 of valid IDs),
 //   governorateSubtitles (optional map of 8 governorates -> string <= 200),
-//   neighborhoodNames (optional map <= 100), updatedAt (timestamp)
-// - Collection houses (ID: alphanumeric/_/- <= 128): ownerUid (string == request.auth.uid, immutable),
-//   instagramHandle (string matching ^@[a-zA-Z0-9._]{2,40}$, immutable for owners), governorateId (enum),
-//   neighborhoodId (string <= 64), style (enum), accentColor (string 3..16), floors (int 1..4),
-//   plotIndex (int 0..5000), welcomeNote (optional string <= 200), followerConfirmed (bool, immutable for owners),
-//   isPublic (bool), createdAt (timestamp, immutable), updatedAt (timestamp)
+//   neighborhoodNames (optional map of 40 known neighborhood IDs -> string <= 80), updatedAt (timestamp)
+// - Collection houses (ID: alphanumeric/_/- <= 128): created exclusively by trusted server (/api/houses)
+//   after verifying Firebase ID token + Google Sheet follower list + per-user quota, or directly by Admin.
+//   Fields: ownerUid (string, immutable), instagramHandle (string matching ^@[a-zA-Z0-9._]{2,40}$, 3..41, immutable for owners),
+//   governorateId (enum), neighborhoodId (valid neighborhood belonging to governorateId), style (enum),
+//   accentColor (#RRGGBB), floors (int 1..4 user / 1..10 admin), plotIndex (int 0..5000),
+//   welcomeNote (optional string <= 200),
+//   vipUpgrades (optional admin-only unique list <= 4 of ['goldenGlow','pool','vipCar','garden']),
+//   followerConfirmed (bool, immutable for owners), isPublic (bool, immutable for owners),
+//   createdAt (timestamp, immutable), updatedAt (timestamp)
 // - Subcollection houseInteractions/{houseId}/salams/{userId}: houseId (string == parent houseId),
 //   userId (string == request.auth.uid == docId), createdAt (timestamp == request.time) — zero PII
+// - Subcollection battleVotes/{roundId}/votes/{userId}: roundId (calendar-valid YYYY-MM-DD == parent roundId,
+//   bound to live Damascus UTC+3 date on writes), userId (string == request.auth.uid == docId),
+//   governorateId (enum), updatedAt (timestamp == request.time) — zero PII
 // - Collection businesses (ID: alphanumeric/_/- <= 128): ownerUid (string, immutable), name (string 2..80),
-//   category (enum), governorateId (enum), neighborhoodId (string <= 64), instagramHandle (string <= 60),
-//   whatsapp (string 6..32), description (string 5..400), logoDataUrl (optional string <= 180000),
-//   photoDataUrl (optional string <= 280000), accentColor (string 3..16), plotIndex (int 0..5000),
-//   planAmountUsd (int 1..10000), isActive (bool), isPublic (bool), createdAt (timestamp, immutable), updatedAt (timestamp)
+//   category (enum), governorateId (enum), neighborhoodId (valid neighborhood belonging to governorateId),
+//   instagramHandle (string <= 60), whatsapp (string 6..32), description (string 5..400),
+//   logoDataUrl (optional webp/jpeg/png base64 data URL <= 180000),
+//   photoDataUrl (optional webp/jpeg/png base64 data URL <= 280000), accentColor (#RRGGBB),
+//   plotIndex (int 0..5000), planAmountUsd (int 1..10000), isActive (bool), isPublic (bool),
+//   createdAt (timestamp, immutable), updatedAt (timestamp)
 // - Collection businessOrders (ID: alphanumeric/_/- <= 128): businessId (string == orderId), ownerUid (string),
 //   contactPhone (string 4..60), amountUsd (int 1..10000), paymentMethod (enum),
-//   cardLast4 (optional string <= 4), status ('paid'), createdAt (timestamp)
+//   cardLast4 (optional 4 digits ^[0-9]{4}$), status ('paid'), createdAt (timestamp)
 // - Collection adStats (ID: alphanumeric/_/- <= 128): businessId (string == docId, immutable), viewsCount/entriesCount/
 //   whatsappClicks/instagramClicks (int 0..100000000, created at 0), updatedAt (timestamp)
 //
 // Access Matrix:
 // - siteConfig/main -> get: public; list: deny; create/update: admin only; delete: deny
-// - houses -> get/list: public where isPublic == true or owner or admin; create: signed-in user (ownerUid == request.auth.uid);
-//   update: admin (ownerUid & createdAt immutable) or owner (ownerUid, createdAt, followerConfirmed, instagramHandle immutable);
+// - houses -> get/list: public where isPublic == true or owner or admin;
+//   create: admin only (follower creation runs server-side via POST /api/houses using Cloud Run IAM);
+//   update: admin (ownerUid & createdAt immutable, floors 1..10, vipUpgrades allowed) or
+//           owner (ownerUid, createdAt, followerConfirmed, instagramHandle, vipUpgrades, isPublic immutable; floors <= 4 or unchanged);
 //   delete: owner or admin
 // - houseInteractions/{houseId}/salams/{userId} -> get/list: public for public houses (or admin);
 //   create: signed-in user on public house with docId == userId == request.auth.uid; update: deny; delete: owner or admin
+// - battleVotes/{roundId}/votes/{userId} -> get/list: public for calendar-valid roundId;
+//   create/update: signed-in user for live Damascus round only with docId == userId == request.auth.uid;
+//   delete: admin (any valid roundId) or owner (live Damascus round only)
 // - businesses -> get/list: public where isPublic == true or admin; create/update/delete: admin only
 // - businessOrders -> get/list/create/delete: admin only; update: deny
 // - adStats -> get: public for public businesses (null-safe) or admin; list/create/delete: admin only;
@@ -46,6 +60,42 @@ service cloud.firestore {
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidHexColor(color) {
+      return color is string && color.size() == 7 && color.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    function isValidImageDataUrl(url, maxLen) {
+      return url is string &&
+        url.size() >= 24 &&
+        url.size() <= maxLen && (
+          url[0:23] == 'data:image/webp;base64,' ||
+          url[0:23] == 'data:image/jpeg;base64,' ||
+          url[0:22] == 'data:image/png;base64,'
+        );
+    }
+
+    function isValidRoundId(roundId) {
+      return roundId is string &&
+        roundId.size() == 10 &&
+        roundId.matches('^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function pad2(n) {
+      return n < 10 ? ('0' + string(n)) : string(n);
+    }
+
+    function damascusRoundIdAt(ts) {
+      return string((ts + duration.value(3, 'h')).year()) + '-' +
+        pad2((ts + duration.value(3, 'h')).month()) + '-' +
+        pad2((ts + duration.value(3, 'h')).day());
+    }
+
+    function isCurrentDamascusRound(roundId) {
+      return roundId == damascusRoundIdAt(request.time) ||
+        roundId == damascusRoundIdAt(request.time - duration.value(5, 'm')) ||
+        roundId == damascusRoundIdAt(request.time + duration.value(5, 'm'));
     }
 
     function incoming() {
@@ -85,16 +135,34 @@ service cloud.firestore {
       ];
     }
 
+    function isValidNeighborhoodForGov(gov, hood) {
+      return (gov == 'damascus' && hood in ['damascus-bab-touma', 'damascus-hamidiyah', 'damascus-malki', 'damascus-mezzeh', 'damascus-shaalan']) ||
+        (gov == 'rif-dimashq' && hood in ['rif-bloudan', 'rif-maaloula', 'rif-zabadani', 'rif-jaramana', 'rif-sayyida-zaynab']) ||
+        (gov == 'aleppo' && hood in ['aleppo-citadel', 'aleppo-aziziyeh', 'aleppo-jamiliyah', 'aleppo-furqan', 'aleppo-shahbaa']) ||
+        (gov == 'homs' && hood in ['homs-clock-square', 'homs-waer', 'homs-hamra', 'homs-akrama', 'homs-khalidiyah']) ||
+        (gov == 'hama' && hood in ['hama-noria', 'hama-hader', 'hama-dabbagha', 'hama-qusour', 'hama-alamain']) ||
+        (gov == 'idlib' && hood in ['idlib-clock', 'idlib-kourniche', 'idlib-university', 'idlib-dabeet', 'idlib-qalaa']) ||
+        (gov == 'latakia' && hood in ['latakia-corniche', 'latakia-ziraa', 'latakia-american-st', 'latakia-project7', 'latakia-slenfeh']) ||
+        (gov == 'tartus' && hood in ['tartus-corniche', 'tartus-arwad-view', 'tartus-mina', 'tartus-hamrat', 'tartus-mashta']);
+    }
+
     function isValidHouseStyle(style) {
       return style in ['damascene', 'aleppine', 'coastal', 'modern'];
+    }
+
+    function isValidVipUpgrades(upgrades) {
+      return upgrades is list &&
+        upgrades.size() <= 4 &&
+        upgrades.toSet().size() == upgrades.size() &&
+        upgrades.toSet().hasOnly(['goldenGlow', 'pool', 'vipCar', 'garden']);
     }
 
     function isValidBusinessCategory(category) {
       return category in ['restaurant', 'cafe', 'shop', 'hotel'];
     }
 
-    function isValidGovSubtitleEntry(subtitles, govKey) {
-      return !(govKey in subtitles) || (subtitles[govKey] is string && subtitles[govKey].size() <= 200);
+    function isValidMapStringEntry(m, k, maxLen) {
+      return !(k in m) || (m[k] is string && m[k].size() <= maxLen);
     }
 
     function isValidGovSubtitles(subtitles) {
@@ -109,14 +177,59 @@ service cloud.firestore {
           'tartus',
           'latakia'
         ]) &&
-        isValidGovSubtitleEntry(subtitles, 'damascus') &&
-        isValidGovSubtitleEntry(subtitles, 'rif-dimashq') &&
-        isValidGovSubtitleEntry(subtitles, 'aleppo') &&
-        isValidGovSubtitleEntry(subtitles, 'homs') &&
-        isValidGovSubtitleEntry(subtitles, 'hama') &&
-        isValidGovSubtitleEntry(subtitles, 'idlib') &&
-        isValidGovSubtitleEntry(subtitles, 'tartus') &&
-        isValidGovSubtitleEntry(subtitles, 'latakia');
+        isValidMapStringEntry(subtitles, 'damascus', 200) &&
+        isValidMapStringEntry(subtitles, 'rif-dimashq', 200) &&
+        isValidMapStringEntry(subtitles, 'aleppo', 200) &&
+        isValidMapStringEntry(subtitles, 'homs', 200) &&
+        isValidMapStringEntry(subtitles, 'hama', 200) &&
+        isValidMapStringEntry(subtitles, 'idlib', 200) &&
+        isValidMapStringEntry(subtitles, 'tartus', 200) &&
+        isValidMapStringEntry(subtitles, 'latakia', 200);
+    }
+
+    function isValidHoodGroup(m, k1, k2, k3, k4, k5) {
+      return isValidMapStringEntry(m, k1, 80) &&
+        isValidMapStringEntry(m, k2, 80) &&
+        isValidMapStringEntry(m, k3, 80) &&
+        isValidMapStringEntry(m, k4, 80) &&
+        isValidMapStringEntry(m, k5, 80);
+    }
+
+    function isValidNeighborhoodNames(names) {
+      return names is map &&
+        names.keys().hasOnly([
+          'damascus-bab-touma', 'damascus-hamidiyah', 'damascus-malki', 'damascus-mezzeh', 'damascus-shaalan',
+          'rif-bloudan', 'rif-maaloula', 'rif-zabadani', 'rif-jaramana', 'rif-sayyida-zaynab',
+          'aleppo-citadel', 'aleppo-aziziyeh', 'aleppo-jamiliyah', 'aleppo-furqan', 'aleppo-shahbaa',
+          'homs-clock-square', 'homs-waer', 'homs-hamra', 'homs-akrama', 'homs-khalidiyah',
+          'hama-noria', 'hama-hader', 'hama-dabbagha', 'hama-qusour', 'hama-alamain',
+          'idlib-clock', 'idlib-kourniche', 'idlib-university', 'idlib-dabeet', 'idlib-qalaa',
+          'latakia-corniche', 'latakia-ziraa', 'latakia-american-st', 'latakia-project7', 'latakia-slenfeh',
+          'tartus-corniche', 'tartus-arwad-view', 'tartus-mina', 'tartus-hamrat', 'tartus-mashta'
+        ]) &&
+        isValidHoodGroup(names, 'damascus-bab-touma', 'damascus-hamidiyah', 'damascus-malki', 'damascus-mezzeh', 'damascus-shaalan') &&
+        isValidHoodGroup(names, 'rif-bloudan', 'rif-maaloula', 'rif-zabadani', 'rif-jaramana', 'rif-sayyida-zaynab') &&
+        isValidHoodGroup(names, 'aleppo-citadel', 'aleppo-aziziyeh', 'aleppo-jamiliyah', 'aleppo-furqan', 'aleppo-shahbaa') &&
+        isValidHoodGroup(names, 'homs-clock-square', 'homs-waer', 'homs-hamra', 'homs-akrama', 'homs-khalidiyah') &&
+        isValidHoodGroup(names, 'hama-noria', 'hama-hader', 'hama-dabbagha', 'hama-qusour', 'hama-alamain') &&
+        isValidHoodGroup(names, 'idlib-clock', 'idlib-kourniche', 'idlib-university', 'idlib-dabeet', 'idlib-qalaa') &&
+        isValidHoodGroup(names, 'latakia-corniche', 'latakia-ziraa', 'latakia-american-st', 'latakia-project7', 'latakia-slenfeh') &&
+        isValidHoodGroup(names, 'tartus-corniche', 'tartus-arwad-view', 'tartus-mina', 'tartus-hamrat', 'tartus-mashta');
+    }
+
+    function isValidHiddenSeedIds(ids) {
+      return ids is list &&
+        ids.size() <= 10 &&
+        (ids.size() <= 0 || isValidId(ids[0])) &&
+        (ids.size() <= 1 || isValidId(ids[1])) &&
+        (ids.size() <= 2 || isValidId(ids[2])) &&
+        (ids.size() <= 3 || isValidId(ids[3])) &&
+        (ids.size() <= 4 || isValidId(ids[4])) &&
+        (ids.size() <= 5 || isValidId(ids[5])) &&
+        (ids.size() <= 6 || isValidId(ids[6])) &&
+        (ids.size() <= 7 || isValidId(ids[7])) &&
+        (ids.size() <= 8 || isValidId(ids[8])) &&
+        (ids.size() <= 9 || isValidId(ids[9]));
     }
 
     function isValidHouse(data) {
@@ -128,20 +241,21 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerUid', 'instagramHandle', 'governorateId', 'neighborhoodId',
           'style', 'accentColor', 'floors', 'plotIndex', 'welcomeNote',
-          'followerConfirmed', 'isPublic', 'createdAt', 'updatedAt'
+          'vipUpgrades', 'followerConfirmed', 'isPublic', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerUid) &&
         data.instagramHandle is string &&
         data.instagramHandle.size() >= 3 &&
-        data.instagramHandle.size() <= 60 &&
+        data.instagramHandle.size() <= 41 &&
         data.instagramHandle.matches('^@[a-zA-Z0-9._]{2,40}$') &&
         isValidGovernorate(data.governorateId) &&
-        isValidId(data.neighborhoodId) && data.neighborhoodId.size() <= 64 &&
+        isValidNeighborhoodForGov(data.governorateId, data.neighborhoodId) &&
         isValidHouseStyle(data.style) &&
-        data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 16 &&
-        data.floors is int && data.floors >= 1 && data.floors <= 4 &&
+        isValidHexColor(data.accentColor) &&
+        data.floors is int && data.floors >= 1 && data.floors <= 10 &&
         data.plotIndex is int && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
         (!('welcomeNote' in data) || (data.welcomeNote is string && data.welcomeNote.size() <= 200)) &&
+        (!('vipUpgrades' in data) || isValidVipUpgrades(data.vipUpgrades)) &&
         data.followerConfirmed is bool &&
         data.isPublic is bool &&
         data.createdAt is timestamp &&
@@ -154,6 +268,15 @@ service cloud.firestore {
         isValidId(data.houseId) &&
         isValidId(data.userId) &&
         data.createdAt is timestamp;
+    }
+
+    function isValidBattleVote(data) {
+      return data.keys().hasAll(['roundId', 'userId', 'governorateId', 'updatedAt']) &&
+        data.keys().hasOnly(['roundId', 'userId', 'governorateId', 'updatedAt']) &&
+        isValidRoundId(data.roundId) &&
+        isValidId(data.userId) &&
+        isValidGovernorate(data.governorateId) &&
+        data.updatedAt is timestamp;
     }
 
     function isPublicHouse(houseId) {
@@ -188,13 +311,13 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
         isValidBusinessCategory(data.category) &&
         isValidGovernorate(data.governorateId) &&
-        isValidId(data.neighborhoodId) && data.neighborhoodId.size() <= 64 &&
+        isValidNeighborhoodForGov(data.governorateId, data.neighborhoodId) &&
         data.instagramHandle is string && data.instagramHandle.size() <= 60 &&
         data.whatsapp is string && data.whatsapp.size() >= 6 && data.whatsapp.size() <= 32 &&
         data.description is string && data.description.size() >= 5 && data.description.size() <= 400 &&
-        (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 180000)) &&
-        (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 280000)) &&
-        data.accentColor is string && data.accentColor.size() >= 3 && data.accentColor.size() <= 16 &&
+        (!('logoDataUrl' in data) || isValidImageDataUrl(data.logoDataUrl, 180000)) &&
+        (!('photoDataUrl' in data) || isValidImageDataUrl(data.photoDataUrl, 280000)) &&
+        isValidHexColor(data.accentColor) &&
         data.plotIndex is int && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
         data.planAmountUsd is int && data.planAmountUsd >= 1 && data.planAmountUsd <= 10000 &&
         data.isActive is bool &&
@@ -215,7 +338,7 @@ service cloud.firestore {
         data.contactPhone is string && data.contactPhone.size() >= 4 && data.contactPhone.size() <= 60 &&
         data.amountUsd is int && data.amountUsd >= 1 && data.amountUsd <= 10000 &&
         data.paymentMethod in ['card', 'shamcash', 'zaincash'] &&
-        (!('cardLast4' in data) || (data.cardLast4 is string && data.cardLast4.size() <= 4)) &&
+        (!('cardLast4' in data) || (data.cardLast4 is string && data.cardLast4.matches('^[0-9]{4}$'))) &&
         data.status == 'paid' &&
         data.createdAt is timestamp;
     }
@@ -237,13 +360,9 @@ service cloud.firestore {
         data.adContactWhatsapp is string && data.adContactWhatsapp.size() <= 40 &&
         data.adPackagePriceUsd is int && data.adPackagePriceUsd >= 1 && data.adPackagePriceUsd <= 10000 &&
         data.defaultTimeOfDay in ['day', 'sunset', 'night'] &&
-        (!('hiddenSeedIds' in data) || (
-          data.hiddenSeedIds is list &&
-          data.hiddenSeedIds.size() <= 100 &&
-          (data.hiddenSeedIds.size() == 0 || (data.hiddenSeedIds[0] is string && data.hiddenSeedIds[0].size() <= 128))
-        )) &&
+        (!('hiddenSeedIds' in data) || isValidHiddenSeedIds(data.hiddenSeedIds)) &&
         (!('governorateSubtitles' in data) || isValidGovSubtitles(data.governorateSubtitles)) &&
-        (!('neighborhoodNames' in data) || (data.neighborhoodNames is map && data.neighborhoodNames.size() <= 100)) &&
+        (!('neighborhoodNames' in data) || isValidNeighborhoodNames(data.neighborhoodNames)) &&
         data.updatedAt is timestamp;
     }
 
@@ -289,7 +408,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Public follower houses
+    // Public follower houses: client creation is Admin-only; follower house creation runs server-side via POST /api/houses
     match /houses/{houseId} {
       allow get: if isValidId(houseId) && (
         isAdmin() ||
@@ -301,12 +420,10 @@ service cloud.firestore {
       allow list: if resource.data.isPublic == true ||
         (isAuthenticated() && resource.data.ownerUid == request.auth.uid) ||
         isAdmin();
-      allow create: if isAuthenticated() &&
+      allow create: if isAdmin() &&
         isValidId(houseId) &&
         isValidHouse(incoming()) &&
-        incoming().ownerUid == request.auth.uid &&
         incoming().followerConfirmed == true &&
-        incoming().isPublic == true &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isAuthenticated() &&
@@ -315,15 +432,19 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           (isAdmin() && areImmutableFieldsUnchanged(['ownerUid', 'createdAt'])) ||
           (
-            existing().ownerUid == request.auth.uid &&
+            resource != null &&
+            resource.data.get('ownerUid', '') == request.auth.uid &&
             incoming().followerConfirmed == true &&
-            areImmutableFieldsUnchanged(['ownerUid', 'createdAt', 'followerConfirmed', 'instagramHandle'])
+            areImmutableFieldsUnchanged([
+              'ownerUid', 'createdAt', 'followerConfirmed', 'instagramHandle', 'vipUpgrades', 'isPublic'
+            ]) &&
+            (incoming().floors <= 4 || incoming().floors == resource.data.get('floors', 1))
           )
         );
       allow delete: if isAuthenticated() &&
         isValidId(houseId) && (
           isAdmin() ||
-          existing().ownerUid == request.auth.uid
+          (resource != null && resource.data.get('ownerUid', '') == request.auth.uid)
         );
     }
 
@@ -344,6 +465,35 @@ service cloud.firestore {
         isValidId(userId) && (
           isAdmin() ||
           (isAuthenticated() && request.auth.uid == userId)
+        );
+    }
+
+    // Daily Syria Governorates Battle votes (1 verified vote per signed-in user for current Damascus round, zero PII)
+    match /battleVotes/{roundId}/votes/{userId} {
+      allow get, list: if isValidRoundId(roundId);
+      allow create: if isAuthenticated() &&
+        isValidRoundId(roundId) &&
+        isCurrentDamascusRound(roundId) &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidBattleVote(incoming()) &&
+        incoming().roundId == roundId &&
+        incoming().userId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isAuthenticated() &&
+        isValidRoundId(roundId) &&
+        isCurrentDamascusRound(roundId) &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidBattleVote(incoming()) &&
+        areImmutableFieldsUnchanged(['roundId', 'userId']) &&
+        incoming().roundId == roundId &&
+        incoming().userId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidRoundId(roundId) &&
+        isValidId(userId) && (
+          isAdmin() ||
+          (isAuthenticated() && request.auth.uid == userId && isCurrentDamascusRound(roundId))
         );
     }
 
@@ -375,8 +525,7 @@ service cloud.firestore {
     match /adStats/{businessId} {
       allow get: if isValidId(businessId) && (
         isAdmin() ||
-        resource == null ||
-        (resource.data.get('businessId', '') == businessId && isPublicBusiness(businessId))
+        (isPublicBusiness(businessId) && (resource == null || resource.data.get('businessId', '') == businessId))
       );
       allow list: if isAdmin();
       allow create: if isAdmin() &&

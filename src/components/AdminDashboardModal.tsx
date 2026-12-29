@@ -3,6 +3,7 @@ import {
   BarChart3,
   Building2,
   Check,
+  Clapperboard,
   Copy,
   DoorOpen,
   Edit3,
@@ -18,6 +19,7 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import {
   getGovernorateById,
   GOVERNORATES,
   HOUSE_STYLE_LABELS,
+  VIP_UPGRADE_LABELS,
   type AdStatsRecord,
   type BusinessCategory,
   type BusinessOrderRecord,
@@ -36,6 +39,7 @@ import {
   type HouseStyle,
   type SiteConfig,
   type TimeOfDay,
+  type VipUpgradeId,
 } from '../data/syriaData';
 import {
   ADMIN_EMAIL,
@@ -58,6 +62,7 @@ interface AdminDashboardModalProps {
   orders: BusinessOrderRecord[];
   adStats: Record<string, AdStatsRecord>;
   onClose: () => void;
+  onStartReelsMode?: () => void;
   onSaveSiteConfig: (config: SiteConfig) => Promise<void>;
   onOpenAddBusiness: () => void;
   onUpdateHouse: (
@@ -70,6 +75,7 @@ interface AdminDashboardModalProps {
       accentColor: string;
       floors: number;
       welcomeNote?: string;
+      vipUpgrades?: VipUpgradeId[];
     },
   ) => Promise<void>;
   onUpdateBusiness: (
@@ -106,6 +112,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
   orders,
   adStats,
   onClose,
+  onStartReelsMode,
   onSaveSiteConfig,
   onOpenAddBusiness,
   onUpdateHouse,
@@ -342,7 +349,21 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onStartReelsMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  onStartReelsMode();
+                }}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-fuchsia-400/50 bg-fuchsia-500/20 px-3 py-1.5 text-xs font-bold text-fuchsia-200 hover:bg-fuchsia-500/30"
+              >
+                <Clapperboard className="h-4 w-4" />
+                <span>وضع تصوير ريلز</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -1082,14 +1103,24 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         </option>
                       ))}
                     </select>
-                    <input
-                      type="number"
-                      min={1}
-                      max={4}
-                      value={editingHouse.floors}
-                      onChange={(e) => setEditingHouse({ ...editingHouse, floors: Number(e.target.value) || 1 })}
-                      className="rounded-lg border border-white/15 bg-[#121923] px-3 py-2 text-xs text-white"
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        aria-label="عدد الطوابق (1-10)"
+                        title="عدد الطوابق (1-10)"
+                        value={editingHouse.floors}
+                        onChange={(e) =>
+                          setEditingHouse({
+                            ...editingHouse,
+                            floors: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                          })
+                        }
+                        className="w-full rounded-lg border border-white/15 bg-[#121923] px-3 py-2 text-xs text-white"
+                      />
+                      <span className="shrink-0 text-[11px] text-amber-300">طابق (1-10)</span>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <select
@@ -1123,6 +1154,38 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       ))}
                     </select>
                   </div>
+                  <div className="rounded-xl border border-amber-400/25 bg-[#121923] p-3">
+                    <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>تطويرات VIP ثلاثية الأبعاد (تظهر فوراً حول البيت)</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {(Object.keys(VIP_UPGRADE_LABELS) as VipUpgradeId[]).map((upgradeId) => {
+                        const current = editingHouse.vipUpgrades || [];
+                        const active = current.includes(upgradeId);
+                        return (
+                          <button
+                            key={upgradeId}
+                            type="button"
+                            onClick={() => {
+                              const next = active
+                                ? current.filter((u) => u !== upgradeId)
+                                : [...current, upgradeId];
+                              setEditingHouse({ ...editingHouse, vipUpgrades: next });
+                            }}
+                            className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors ${
+                              active
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-white/10 bg-[#18212e] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {active && <Check className="h-3 w-3 shrink-0" />}
+                            <span>{VIP_UPGRADE_LABELS[upgradeId]}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <input
                     type="text"
                     value={editingHouse.welcomeNote || ''}
@@ -1145,10 +1208,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             accentColor: editingHouse.accentColor,
                             floors: editingHouse.floors,
                             welcomeNote: editingHouse.welcomeNote,
+                            vipUpgrades: editingHouse.vipUpgrades || [],
                           });
                           soundEngine.playSuccessChime();
                           setEditingHouse(null);
-                          setStatusMsg('تم تحديث بيانات البيت.');
+                          setStatusMsg('تم تحديث بيانات البيت وتطويرات الـ VIP.');
                         } finally {
                           setBusyAction(false);
                         }
@@ -1187,14 +1251,23 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <>
                     {filteredAdminHouses.slice(0, housesLimit).map((house) => {
                       const gov = getGovernorateById(house.governorateId);
+                      const vipCount = house.vipUpgrades?.length || 0;
                       return (
                         <div
                           key={house.id}
                           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#18212e] p-3.5"
                         >
                           <div>
-                            <div className="text-[11px] text-slate-400">
-                              {gov.name} · {HOUSE_STYLE_LABELS[house.style]} · {house.floors} طوابق
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                              <span>
+                                {gov.name} · {HOUSE_STYLE_LABELS[house.style]} · {house.floors} طوابق
+                              </span>
+                              {(vipCount > 0 || house.floors > 4) && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  VIP{vipCount > 0 ? ` (${vipCount})` : ''}
+                                </span>
+                              )}
                             </div>
                             <div className="font-display text-sm font-bold text-white" dir="ltr">
                               {house.instagramHandle}

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'syria3d-static-v3';
+const CACHE_NAME = 'syria3d-static-v4';
 const CORE_ASSETS = ['/', '/manifest.webmanifest', '/favicon.ico'];
 
 self.addEventListener('install', (event) => {

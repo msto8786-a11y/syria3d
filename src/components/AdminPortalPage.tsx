@@ -10,6 +10,7 @@ import type {
   HouseRecord,
   HouseStyle,
   SiteConfig,
+  VipUpgradeId,
 } from '../data/syriaData';
 import {
   ADMIN_EMAIL,
@@ -28,6 +29,7 @@ interface AdminPortalPageProps {
   orders: BusinessOrderRecord[];
   adStats: Record<string, AdStatsRecord>;
   onExitPortal: () => void;
+  onStartReelsMode?: () => void;
   onSaveSiteConfig: (config: SiteConfig) => Promise<void>;
   onOpenAddBusiness: () => void;
   onUpdateHouse: (
@@ -40,6 +42,7 @@ interface AdminPortalPageProps {
       accentColor: string;
       floors: number;
       welcomeNote?: string;
+      vipUpgrades?: VipUpgradeId[];
     },
   ) => Promise<void>;
   onUpdateBusiness: (
@@ -70,6 +73,7 @@ export const AdminPortalPage: React.FC<AdminPortalPageProps> = ({
   orders,
   adStats,
   onExitPortal,
+  onStartReelsMode,
   onSaveSiteConfig,
   onOpenAddBusiness,
   onUpdateHouse,
@@ -130,6 +134,7 @@ export const AdminPortalPage: React.FC<AdminPortalPageProps> = ({
         orders={orders}
         adStats={adStats}
         onClose={onExitPortal}
+        onStartReelsMode={onStartReelsMode}
         onSaveSiteConfig={onSaveSiteConfig}
         onOpenAddBusiness={onOpenAddBusiness}
         onUpdateHouse={onUpdateHouse}

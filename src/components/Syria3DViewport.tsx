@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { BusinessRecord, GovernorateId, HouseRecord, TimeOfDay } from '../data/syriaData';
+import { DEFAULT_AVATAR_CONFIG, type AvatarConfig, type BusinessRecord, type GovernorateId, type HouseRecord, type TimeOfDay } from '../data/syriaData';
 import { buildSyriaMapScene, type SyriaMapHandle } from '../three/syriaMapBuilder';
 import type {
   CollisionWorld,
@@ -70,6 +70,9 @@ interface Syria3DViewportProps {
   businesses: BusinessRecord[];
   timeOfDay: TimeOfDay;
   walkMode: boolean;
+  avatarConfig?: AvatarConfig;
+  leadingGovId?: GovernorateId | null;
+  reelsMode?: boolean;
   interiorTarget: SelectedInteriorTarget | null;
   focusEntityId: string | null;
   resetCameraSignal?: number;
@@ -276,6 +279,9 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   businesses,
   timeOfDay,
   walkMode,
+  avatarConfig = DEFAULT_AVATAR_CONFIG,
+  leadingGovId = null,
+  reelsMode = false,
   interiorTarget,
   focusEntityId,
   resetCameraSignal = 0,
@@ -303,6 +309,9 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     businesses,
     timeOfDay,
     walkMode,
+    avatarConfig,
+    leadingGovId,
+    reelsMode,
     interiorTarget,
     focusEntityId,
     governorateSubtitles,
@@ -321,6 +330,9 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     businesses,
     timeOfDay,
     walkMode,
+    avatarConfig,
+    leadingGovId,
+    reelsMode,
     interiorTarget,
     focusEntityId,
     governorateSubtitles,
@@ -335,6 +347,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   const engineRef = useRef<{
     rebuildWorld: () => void;
     updateLighting: () => void;
+    updateAvatar: (cfg: AvatarConfig) => void;
     flyToEntity: (entityId: string) => void;
     setWalkState: (walking: boolean) => void;
     resetCameraView: () => void;
@@ -444,9 +457,22 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     rimLight.position.set(-30, 18, -32);
     scene.add(rimLight);
 
-    const humanHandle: HumanCharacterHandle = createHumanCharacter(0xd97706);
+    let humanHandle: HumanCharacterHandle = createHumanCharacter(propsRef.current.avatarConfig);
     humanHandle.root.visible = false;
     scene.add(humanHandle.root);
+
+    const updateAvatar = (cfg: AvatarConfig) => {
+      const prevPos = humanHandle.root.position.clone();
+      const prevRotY = humanHandle.root.rotation.y;
+      const prevVisible = humanHandle.root.visible;
+      scene.remove(humanHandle.root);
+      humanHandle.dispose();
+      humanHandle = createHumanCharacter(cfg);
+      humanHandle.root.position.copy(prevPos);
+      humanHandle.root.rotation.y = prevRotY;
+      humanHandle.root.visible = prevVisible;
+      scene.add(humanHandle.root);
+    };
 
     let disposed = false;
     let mapHandle: SyriaMapHandle | null = null;
@@ -659,12 +685,12 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
           : mode === 'neighborhood'
             ? `hood:${govId}:${hoodId}:${tod}:${hList
                 .filter((x) => x.governorateId === govId && x.neighborhoodId === hoodId)
-                .map((x) => `${x.id}:${x.plotIndex}:${x.instagramHandle}`)
+                .map((x) => `${x.id}:${x.plotIndex}:${x.instagramHandle}:${x.floors}:${(x.vipUpgrades || []).join(',')}`)
                 .join('|')}:${bList
                 .filter((x) => x.governorateId === govId && x.neighborhoodId === hoodId)
                 .map((x) => `${x.id}:${x.plotIndex}:${x.name}`)
                 .join('|')}`
-            : `map:${hList.length}:${bList.length}:${JSON.stringify(govSubs || {})}`;
+            : `map:${hList.length}:${bList.length}:${propsRef.current.leadingGovId || ''}:${JSON.stringify(govSubs || {})}`;
 
       if (dataSignature === lastDataSignature && worldKey === lastWorldKey) {
         updateLighting();
@@ -688,7 +714,13 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
         setLoadingScene(false);
         propsRef.current.onMiniMapLayoutChange?.(null);
         humanHandle.root.visible = false;
-        mapHandle = buildSyriaMapScene(hList, bList, maxAnisotropy, govSubs || {});
+        mapHandle = buildSyriaMapScene(
+          hList,
+          bList,
+          maxAnisotropy,
+          govSubs || {},
+          propsRef.current.leadingGovId,
+        );
         scene.add(mapHandle.group);
         activeRaycastTargets = mapHandle.raycastTargets;
         controls.enabled = true;
@@ -924,7 +956,7 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       }
     };
 
-    engineRef.current = { rebuildWorld, updateLighting, flyToEntity, setWalkState, resetCameraView, zoomCamera, triggerJump };
+    engineRef.current = { rebuildWorld, updateLighting, updateAvatar, flyToEntity, setWalkState, resetCameraView, zoomCamera, triggerJump };
     rebuildWorld();
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1504,6 +1536,11 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
             flyActive = false;
           }
         }
+        if (propsRef.current.reelsMode && !flyActive) {
+          const offset = camera.position.clone().sub(controls.target);
+          offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.24 * delta);
+          camera.position.copy(controls.target).add(offset);
+        }
         controls.update();
       }
 
@@ -1552,8 +1589,12 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   }, [walkJoystickRef]);
 
   useEffect(() => {
+    engineRef.current?.updateAvatar(avatarConfig);
+  }, [avatarConfig]);
+
+  useEffect(() => {
     engineRef.current?.rebuildWorld();
-  }, [sceneMode, activeGovId, activeNeighborhoodId, houses, businesses, interiorTarget, governorateSubtitles]);
+  }, [sceneMode, activeGovId, activeNeighborhoodId, houses, businesses, interiorTarget, governorateSubtitles, leadingGovId]);
 
   useEffect(() => {
     if (sceneMode === 'neighborhood') {

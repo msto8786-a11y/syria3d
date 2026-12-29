@@ -251,6 +251,7 @@ export function buildSyriaMapScene(
   businesses: BusinessRecord[],
   maxAnisotropy: number,
   governorateSubtitles: Partial<Record<GovernorateId, string>> = {},
+  leadingGovId: GovernorateId | null = null,
 ): SyriaMapHandle {
   const group = new THREE.Group();
   const raycastTargets: THREE.Object3D[] = [];
@@ -549,6 +550,41 @@ export function buildSyriaMapScene(
     const monument = buildGovernorateMonument(gov, animatedWheels, animatedBeacons, disposables);
     monument.position.set(gx, 1.24, gz);
     group.add(monument);
+
+    if (leadingGovId && gov.id === leadingGovId) {
+      const crownGroup = new THREE.Group();
+      const crownMat = new THREE.MeshStandardMaterial({
+        color: 0xfbbf24,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.65,
+        roughness: 0.2,
+        metalness: 0.85,
+      });
+      const crownBandGeom = new THREE.TorusGeometry(0.62, 0.1, 8, 20);
+      const crownBand = new THREE.Mesh(crownBandGeom, crownMat);
+      crownBand.rotation.x = Math.PI / 2;
+      crownGroup.add(crownBand);
+
+      const spikeGeom = new THREE.ConeGeometry(0.16, 0.52, 6);
+      for (let s = 0; s < 5; s++) {
+        const a = (s / 5) * Math.PI * 2;
+        const spike = new THREE.Mesh(spikeGeom, crownMat);
+        spike.position.set(Math.cos(a) * 0.56, 0.24, Math.sin(a) * 0.56);
+        crownGroup.add(spike);
+      }
+
+      const auraGeom = new THREE.TorusGeometry(2.15, 0.08, 8, 32);
+      const auraMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.72 });
+      const aura = new THREE.Mesh(auraGeom, auraMat);
+      aura.rotation.x = Math.PI / 2;
+      aura.position.set(gx, 1.55, gz);
+      group.add(aura);
+
+      crownGroup.position.set(gx, 4.7, gz);
+      group.add(crownGroup);
+      animatedBeacons.push(crownGroup);
+      disposables.push(crownMat, crownBandGeom, spikeGeom, auraGeom, auraMat);
+    }
 
     // Surrounding miniature neighborhood blocks + mosque domes around each governorate hub
     for (let k = 0; k < 6; k++) {

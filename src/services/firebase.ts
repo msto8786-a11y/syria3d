@@ -33,6 +33,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   DEFAULT_SITE_CONFIG,
+  GOVERNORATES,
   type AdStatsRecord,
   type AdTrackMetric,
   type BusinessCategory,
@@ -43,6 +44,7 @@ import {
   type HouseStyle,
   type SiteConfig,
   type TimeOfDay,
+  type VipUpgradeId,
 } from '../data/syriaData';
 
 export const ADMIN_EMAIL = 'sereina1211@gmail.com';
@@ -207,8 +209,31 @@ export function subscribeSiteConfig(onData: (config: SiteConfig) => void): Unsub
   );
 }
 
+const VALID_GOV_IDS = new Set<string>(GOVERNORATES.map((g) => g.id));
+const VALID_HOOD_IDS = new Set<string>(
+  GOVERNORATES.flatMap((g) => g.neighborhoods.map((n) => n.id)),
+);
+
 export async function saveSiteConfig(config: SiteConfig): Promise<void> {
   const path = 'siteConfig/main';
+  const cleanHidden = config.hiddenSeedIds
+    .map((id) => String(id).trim())
+    .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    .slice(0, 10);
+  const cleanHoodNames: Record<string, string> = {};
+  for (const [k, v] of Object.entries(config.neighborhoodNames || {})) {
+    const trimmed = String(v || '').trim().slice(0, 80);
+    if (trimmed && VALID_HOOD_IDS.has(k)) {
+      cleanHoodNames[k] = trimmed;
+    }
+  }
+  const cleanGovSubtitles: Partial<Record<GovernorateId, string>> = {};
+  for (const [k, v] of Object.entries(config.governorateSubtitles || {})) {
+    const trimmed = String(v || '').trim().slice(0, 200);
+    if (trimmed && VALID_GOV_IDS.has(k)) {
+      cleanGovSubtitles[k as GovernorateId] = trimmed;
+    }
+  }
   const payload = {
     siteTitle: config.siteTitle.trim().slice(0, 60) || DEFAULT_SITE_CONFIG.siteTitle,
     mapBannerText: config.mapBannerText.trim().slice(0, 200) || DEFAULT_SITE_CONFIG.mapBannerText,
@@ -217,9 +242,9 @@ export async function saveSiteConfig(config: SiteConfig): Promise<void> {
     adContactWhatsapp: config.adContactWhatsapp.trim().slice(0, 40) || DEFAULT_SITE_CONFIG.adContactWhatsapp,
     adPackagePriceUsd: Math.max(1, Math.min(10000, Math.round(config.adPackagePriceUsd || 25))),
     defaultTimeOfDay: config.defaultTimeOfDay,
-    hiddenSeedIds: config.hiddenSeedIds.slice(0, 100),
-    governorateSubtitles: config.governorateSubtitles,
-    neighborhoodNames: config.neighborhoodNames,
+    hiddenSeedIds: cleanHidden,
+    governorateSubtitles: cleanGovSubtitles,
+    neighborhoodNames: cleanHoodNames,
     updatedAt: serverTimestamp(),
   };
 
@@ -243,6 +268,11 @@ function mapHouseDoc(d: QueryDocumentSnapshot<DocumentData>): HouseRecord {
     floors: Number(data.floors || 1),
     plotIndex: Number(data.plotIndex || 0),
     welcomeNote: data.welcomeNote ? String(data.welcomeNote) : undefined,
+    vipUpgrades: Array.isArray(data.vipUpgrades)
+      ? (data.vipUpgrades.filter((v): v is VipUpgradeId =>
+          ['goldenGlow', 'pool', 'vipCar', 'garden'].includes(String(v)),
+        ) as VipUpgradeId[])
+      : undefined,
     followerConfirmed: Boolean(data.followerConfirmed),
     isPublic: Boolean(data.isPublic),
   };
@@ -350,6 +380,11 @@ function makeDocId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '');
 }
 
+function sanitizeHexColor(raw: string | undefined, fallback: string): string {
+  const trimmed = (raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : fallback;
+}
+
 export async function createFollowerHouse(input: {
   instagramHandle: string;
   governorateId: GovernorateId;
@@ -364,60 +399,45 @@ export async function createFollowerHouse(input: {
   if (!currentUser) {
     currentUser = await signInWithGoogleAdmin();
   }
-  const visitorId = currentUser.uid;
-  const docId = makeDocId('house');
-  const path = `houses/${docId}`;
   const cleanHandle = input.instagramHandle.trim().replace(/^@+/, '').slice(0, 40);
   if (!/^[a-zA-Z0-9._]{2,40}$/.test(cleanHandle)) {
     throw new Error('يرجى كتابة اسم حساب إنستغرام صحيح (أحرف إنجليزية، أرقام، نقطة أو _ فقط).');
   }
 
-  // Strict server-side check against the Google Sheet followers & comments database
-  const verifyRes = await fetch('/api/verify-follower', {
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch('/api/houses', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: cleanHandle }),
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      instagramHandle: `@${cleanHandle}`,
+      governorateId: input.governorateId,
+      neighborhoodId: input.neighborhoodId,
+      style: input.style,
+      accentColor: sanitizeHexColor(input.accentColor, '#e2a84b'),
+      floors: Math.max(1, Math.min(4, Math.round(input.floors))),
+      plotIndex: Math.max(0, Math.min(5000, Math.round(input.plotIndex))),
+      welcomeNote: input.welcomeNote ? input.welcomeNote.trim().slice(0, 200) : '',
+    }),
   });
-  let verifyData: { found?: boolean; error?: string } = {};
+
+  let data: { id?: string; error?: string } = {};
   try {
-    verifyData = (await verifyRes.json()) as { found?: boolean; error?: string };
+    data = (await res.json()) as { id?: string; error?: string };
   } catch {
-    throw new Error('تعذر التحقق من قائمة المتابعين، يرجى المحاولة مرة أخرى.');
+    throw new Error('تعذر حفظ البيت في الخادم، يرجى المحاولة مرة أخرى.');
   }
-  if (!verifyRes.ok || verifyData.found !== true) {
+
+  if (!res.ok || !data.id) {
     throw new Error(
-      verifyData.error ||
-        `عذراً، لا يمكن بناء البيت لأن الحساب (@${cleanHandle}) غير موجود في قائمة المتابعين والمعلّقين.`,
+      data.error ||
+        `عذراً، تعذر بناء البيت للحساب (@${cleanHandle}). تأكد من أنك متابع ومعلّق في @Syria3d.sy ثم حاول مجدداً.`,
     );
   }
 
-  const formattedHandle = `@${cleanHandle}`;
-
-  const payload: Record<string, unknown> = {
-    ownerUid: visitorId,
-    instagramHandle: formattedHandle,
-    governorateId: input.governorateId,
-    neighborhoodId: input.neighborhoodId,
-    style: input.style,
-    accentColor: input.accentColor.slice(0, 16),
-    floors: Math.max(1, Math.min(4, Math.round(input.floors))),
-    plotIndex: Math.max(0, Math.min(5000, Math.round(input.plotIndex))),
-    followerConfirmed: true,
-    isPublic: true,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-
-  if (input.welcomeNote && input.welcomeNote.trim().length > 0) {
-    payload.welcomeNote = input.welcomeNote.trim().slice(0, 200);
-  }
-
-  try {
-    await setDoc(doc(db, 'houses', docId), payload);
-    return docId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  return data.id;
 }
 
 export async function updateHouseAdmin(
@@ -430,22 +450,32 @@ export async function updateHouseAdmin(
     accentColor: string;
     floors: number;
     welcomeNote?: string;
+    vipUpgrades?: VipUpgradeId[];
   },
 ): Promise<void> {
   const path = `houses/${id}`;
-  const cleanHandle = updates.instagramHandle.trim().slice(0, 60);
-  const formattedHandle = cleanHandle.startsWith('@') ? cleanHandle : `@${cleanHandle}`;
+  const cleanHandle = updates.instagramHandle.trim().replace(/^@+/, '').slice(0, 40);
+  const formattedHandle = `@${cleanHandle}`;
+  const validUpgrades = Array.from(
+    new Set(
+      (updates.vipUpgrades || []).filter((u): u is VipUpgradeId =>
+        ['goldenGlow', 'pool', 'vipCar', 'garden'].includes(u),
+      ),
+    ),
+  );
+  const payload: Record<string, unknown> = {
+    instagramHandle: formattedHandle,
+    governorateId: updates.governorateId,
+    neighborhoodId: updates.neighborhoodId,
+    style: updates.style,
+    accentColor: sanitizeHexColor(updates.accentColor, '#e2a84b'),
+    floors: Math.max(1, Math.min(10, Math.round(updates.floors))),
+    welcomeNote: updates.welcomeNote ? updates.welcomeNote.trim().slice(0, 200) : '',
+    vipUpgrades: validUpgrades,
+    updatedAt: serverTimestamp(),
+  };
   try {
-    await updateDoc(doc(db, 'houses', id), {
-      instagramHandle: formattedHandle,
-      governorateId: updates.governorateId,
-      neighborhoodId: updates.neighborhoodId,
-      style: updates.style,
-      accentColor: updates.accentColor.slice(0, 16),
-      floors: Math.max(1, Math.min(4, Math.round(updates.floors))),
-      welcomeNote: updates.welcomeNote ? updates.welcomeNote.trim().slice(0, 200) : '',
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'houses', id), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -482,7 +512,7 @@ export async function createCommercialBusinessWithOrder(input: {
     instagramHandle: formattedHandle,
     whatsapp: input.whatsapp.trim().slice(0, 32),
     description: input.description.trim().slice(0, 400),
-    accentColor: input.accentColor.slice(0, 16),
+    accentColor: sanitizeHexColor(input.accentColor, '#d97706'),
     plotIndex: Math.max(0, Math.min(5000, Math.round(input.plotIndex))),
     planAmountUsd: amount,
     isActive: true,
@@ -508,8 +538,9 @@ export async function createCommercialBusinessWithOrder(input: {
     createdAt: serverTimestamp(),
   };
 
-  if (input.cardLast4) {
-    orderPayload.cardLast4 = input.cardLast4.slice(0, 4);
+  const cleanCardLast4 = (input.cardLast4 || '').replace(/[^0-9]/g, '').slice(-4);
+  if (/^[0-9]{4}$/.test(cleanCardLast4)) {
+    orderPayload.cardLast4 = cleanCardLast4;
   }
 
   const batch = writeBatch(db);
@@ -558,7 +589,7 @@ export async function updateBusinessAdmin(
     instagramHandle: formattedHandle,
     whatsapp: updates.whatsapp.trim().slice(0, 32),
     description: updates.description.trim().slice(0, 400),
-    accentColor: updates.accentColor.slice(0, 16),
+    accentColor: sanitizeHexColor(updates.accentColor, '#d97706'),
     updatedAt: serverTimestamp(),
   };
   if (updates.logoDataUrl) {
@@ -759,6 +790,73 @@ export async function toggleHouseSalam(houseId: string): Promise<{ saidSalam: bo
       createdAt: serverTimestamp(),
     });
     return { saidSalam: true, uid };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export interface BattleVotesSummary {
+  counts: Partial<Record<GovernorateId, number>>;
+  userVotedGovId: GovernorateId | null;
+}
+
+export function subscribeBattleVotes(
+  roundId: string,
+  currentUid: string | null,
+  onData: (summary: BattleVotesSummary) => void,
+): Unsubscribe {
+  const safeRound = roundId.trim();
+  const empty: BattleVotesSummary = { counts: {}, userVotedGovId: null };
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(safeRound)) {
+    onData(empty);
+    return () => {};
+  }
+  const colRef = collection(db, 'battleVotes', safeRound, 'votes');
+  return onSnapshot(
+    colRef,
+    (snap) => {
+      const counts: Partial<Record<GovernorateId, number>> = {};
+      let userVotedGovId: GovernorateId | null = null;
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const govId = data.governorateId as GovernorateId | undefined;
+        if (govId) {
+          counts[govId] = (counts[govId] || 0) + 1;
+          if (currentUid && d.id === currentUid) {
+            userVotedGovId = govId;
+          }
+        }
+      });
+      onData({ counts, userVotedGovId });
+    },
+    () => {
+      onData(empty);
+    },
+  );
+}
+
+export async function castGovernorateBattleVote(
+  roundId: string,
+  governorateId: GovernorateId,
+): Promise<void> {
+  const safeRound = roundId.trim();
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(safeRound)) {
+    throw new Error('معرّف الجولة غير صالح');
+  }
+  let currentUser = auth.currentUser;
+  if (!currentUser) {
+    currentUser = await signInWithGoogleAdmin();
+  }
+  const uid = currentUser.uid;
+  const voteRef = doc(db, 'battleVotes', safeRound, 'votes', uid);
+  const path = `battleVotes/${safeRound}/votes/${uid}`;
+  try {
+    await setDoc(voteRef, {
+      roundId: safeRound,
+      userId: uid,
+      governorateId,
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

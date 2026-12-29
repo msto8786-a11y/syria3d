@@ -9,8 +9,69 @@ export type GovernorateId =
   | 'latakia';
 
 export type HouseStyle = 'damascene' | 'aleppine' | 'coastal' | 'modern';
+export type VipUpgradeId = 'goldenGlow' | 'pool' | 'vipCar' | 'garden';
+export type AvatarOutfit = 'traditional-male' | 'casual-male' | 'hijab-female' | 'casual-female';
 export type BusinessCategory = 'restaurant' | 'cafe' | 'shop' | 'hotel';
 export type TimeOfDay = 'day' | 'sunset' | 'night';
+
+export interface AvatarConfig {
+  outfit: AvatarOutfit;
+  skinColor: string;
+  clothesColor: string;
+}
+
+export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {
+  outfit: 'traditional-male',
+  skinColor: '#e5c298',
+  clothesColor: '#d97706',
+};
+
+export const AVATAR_OUTFIT_LABELS: Record<AvatarOutfit, string> = {
+  'traditional-male': 'شروال وقمباز شامي',
+  'casual-male': 'كاجوال شباب',
+  'hijab-female': 'عباية وحجاب',
+  'casual-female': 'كاجوال بنات',
+};
+
+export const AVATAR_SKIN_TONES = [
+  { id: 'light', label: 'فاتح', hex: '#f3d6b6' },
+  { id: 'warm', label: 'حنطي', hex: '#e5c298' },
+  { id: 'olive', label: 'قمحي', hex: '#c69568' },
+  { id: 'deep', label: 'أسمر', hex: '#8d5d3c' },
+];
+
+export const AVATAR_CLOTHES_COLORS = [
+  '#d97706',
+  '#0f766e',
+  '#1d4ed8',
+  '#b91c1c',
+  '#6d28d9',
+  '#15803d',
+  '#1e293b',
+  '#f5f2eb',
+];
+
+export const VIP_UPGRADE_LABELS: Record<VipUpgradeId, string> = {
+  goldenGlow: 'قبة وإضاءة ذهبية',
+  pool: 'مسبح ونافورة',
+  vipCar: 'سيارة فخمة أمام البيت',
+  garden: 'حديقة ياسمين ونخيل',
+};
+
+export function getDamascusBattleRoundId(now = new Date()): string {
+  const damascusMs = now.getTime() + 3 * 60 * 60 * 1000;
+  const d = new Date(damascusMs);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getMsUntilNextDamascusRound(now = new Date()): number {
+  const damascusMs = now.getTime() + 3 * 60 * 60 * 1000;
+  const dayMs = 24 * 60 * 60 * 1000;
+  return dayMs - (damascusMs % dayMs);
+}
 
 export interface NeighborhoodDef {
   id: string;
@@ -49,6 +110,7 @@ export interface HouseRecord {
   floors: number;
   plotIndex: number;
   welcomeNote?: string;
+  vipUpgrades?: VipUpgradeId[];
   followerConfirmed: boolean;
   isPublic: boolean;
   isSeed?: boolean;

@@ -8,6 +8,7 @@ import {
   Hand,
   MessageCircle,
   Share2,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import {
   getGovernorateById,
   getNeighborhoodById,
   HOUSE_STYLE_LABELS,
+  VIP_UPGRADE_LABELS,
   type AdStatsRecord,
   type AdTrackMetric,
   type BusinessRecord,
@@ -171,6 +173,20 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
           <p className="mt-1 text-xs text-slate-400">
             {HOUSE_STYLE_LABELS[house.style]} · {house.floors} {house.floors === 1 ? 'طابق' : 'طوابق'}
           </p>
+
+          {house.vipUpgrades && house.vipUpgrades.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+              {house.vipUpgrades.map((up) => (
+                <span
+                  key={up}
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>{VIP_UPGRADE_LABELS[up]}</span>
+                </span>
+              ))}
+            </div>
+          )}
 
           {house.welcomeNote && (
             <div className="mt-4 rounded-xl border border-white/10 bg-[#1a2330] p-3.5 text-sm leading-relaxed text-slate-200">
