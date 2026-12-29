@@ -502,6 +502,9 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
 
     let disposed = false;
     let reelClock = 0;
+    let lastSeekTime = 0;
+    let cinematicActive = false;
+    let cinematicTime = 0;
     let mapHandle: SyriaMapHandle | null = null;
     let hoodHandle: NeighborhoodHandle | null = null;
     let interiorHandle: InteriorHandle | null = null;
@@ -988,8 +991,6 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       }
     };
 
-    let lastSeekTime = 0;
-
     const smoothstep = (edge0: number, edge1: number, x: number) => {
       const u = THREE.MathUtils.clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
       return u * u * (3 - 2 * u);
@@ -1473,9 +1474,6 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       };
       frameId = window.setTimeout(poll, 5);
     }
-
-    let cinematicActive = false;
-    let cinematicTime = 0;
 
     function tick() {
       if (disposed) return;
