@@ -2160,8 +2160,6 @@ function MainApp() {
             initialTab={directoryState.tab}
             houses={topHousesList}
             businesses={businesses}
-            adContactWhatsapp={siteConfig.adContactWhatsapp}
-            adPackagePriceUsd={siteConfig.adPackagePriceUsd}
             onClose={() => setDirectoryState((s) => ({ ...s, open: false }))}
             onJumpToEntity={handleJumpToEntity}
             onJumpToNeighborhood={handleSelectNeighborhood}

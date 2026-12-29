@@ -358,7 +358,7 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
             )}
             <div>
               <div className="text-xs font-medium text-amber-400">
-                {CATEGORY_LABELS[biz.category]} · {gov.name} · حي {hood.name} · إعلان تجاري ممول
+                {CATEGORY_LABELS[biz.category]} · {gov.name} · حي {hood.name}
               </div>
               <h3 className="mt-0.5 font-display text-xl font-bold text-white sm:text-2xl">{biz.name}</h3>
             </div>
@@ -456,7 +456,7 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
                 className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-950/40 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-900/50"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                إزالة الإعلان
+                حذف المحل
               </button>
             </div>
           )}

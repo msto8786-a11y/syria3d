@@ -15,8 +15,6 @@ interface DirectoryModalProps {
   initialTab: 'all' | 'businesses' | 'houses';
   houses: HouseRecord[];
   businesses: BusinessRecord[];
-  adContactWhatsapp?: string;
-  adPackagePriceUsd?: number;
   onClose: () => void;
   onJumpToEntity: (kind: 'house' | 'business', govId: GovernorateId, neighborhoodId: string, id: string) => void;
   onJumpToNeighborhood: (govId: GovernorateId, neighborhoodId: string) => void;
@@ -27,8 +25,6 @@ export const DirectoryModal: React.FC<DirectoryModalProps> = ({
   initialTab,
   houses,
   businesses,
-  adContactWhatsapp = '+963944112233',
-  adPackagePriceUsd = 25,
   onClose,
   onJumpToEntity,
   onJumpToNeighborhood,
@@ -64,16 +60,14 @@ export const DirectoryModal: React.FC<DirectoryModalProps> = ({
 
   if (!isOpen) return null;
 
-  const waUrl = `https://wa.me/${adContactWhatsapp.replace(/[^\d]/g, '')}`;
-
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4" dir="rtl">
       <div className="flex max-h-[92dvh] w-full max-w-3xl flex-col rounded-t-2xl border border-white/15 bg-[#121923] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-[#f5f2eb] shadow-2xl sm:rounded-2xl sm:p-6">
         <div className="flex items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-base font-bold text-white sm:text-xl">دليل سوريا التفاعلي · البحث والإعلانات</h2>
+            <h2 className="font-display text-base font-bold text-white sm:text-xl">دليل سوريتنا · البيوت والمحلات</h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              ابحث عن بيتك باسم حسابك أو تصفح المطاعم والكافيهات والمحلات عبر 8 محافظات و40 حياً.
+              دوّر ع بيتك باسم حسابك أو تصفّح المطاعم والكافيهات والمحلات بحارات سوريا 3D.
             </p>
           </div>
           <button
@@ -84,20 +78,6 @@ export const DirectoryModal: React.FC<DirectoryModalProps> = ({
           >
             <X className="h-4 w-4" />
           </button>
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs">
-          <span className="text-amber-200">
-            هل لديك مطعم أو متجر وتريد إضافته مقابل ${adPackagePriceUsd}؟ يتم الإدراج عبر الإدارة مباشرة.
-          </span>
-          <a
-            href={waUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[36px] inline-flex items-center rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-500"
-          >
-            تواصل مع الإدارة واتساب
-          </a>
         </div>
 
         <div className="mt-3 flex flex-col gap-2.5 sm:flex-row sm:gap-3">
@@ -135,7 +115,7 @@ export const DirectoryModal: React.FC<DirectoryModalProps> = ({
         <div className="mt-3 flex items-center gap-1 overflow-x-auto rounded-lg bg-[#1a2330] p-1">
           {[
             { id: 'all', label: `الكل (${businesses.length + houses.length})` },
-            { id: 'businesses', label: `المشاريع والإعلانات (${businesses.length})` },
+            { id: 'businesses', label: `المحلات والمطاعم (${businesses.length})` },
             { id: 'houses', label: `بيوت المتابعين (${houses.length})` },
           ].map((item) => (
             <button
@@ -238,9 +218,9 @@ export const DirectoryModal: React.FC<DirectoryModalProps> = ({
           {filteredBusinesses.length === 0 && filteredHouses.length === 0 && (
             <div className="rounded-xl border border-white/10 bg-[#171f2b] p-8 text-center space-y-2">
               <Store className="mx-auto h-8 w-8 text-amber-400/60" />
-              <p className="text-sm font-semibold text-slate-200">الدليل جاهز لاستقبال المشاريع والبيوت الحقيقية</p>
+              <p className="text-sm font-semibold text-slate-200">لسا ما في نتائج مطابقة هون</p>
               <p className="text-xs text-slate-400">
-                كن أول من يوثّق بيته في الحارات السورية أو سجّل مشروعك التجاري في سوريا 3D!
+                علّق على أي ريل بحساب @Syria3d.sy وفوت دوّر ع يوزرك لينبني بيتك تلقائياً بحارتك!
               </p>
               {govFilter !== 'all' && (
                 <button

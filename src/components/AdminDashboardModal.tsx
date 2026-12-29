@@ -89,6 +89,7 @@ interface AdminDashboardModalProps {
       accentColor: string;
       logoDataUrl?: string;
       photoDataUrl?: string;
+      planAmountUsd?: number;
     },
   ) => Promise<void>;
   onDeleteEntity: (kind: 'house' | 'business', id: string, isSeed?: boolean) => Promise<void>;
@@ -430,7 +431,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
             >
               <Plus className="h-4 w-4" />
-              إضافة مشروع (${draftConfig.adPackagePriceUsd})
+              إضافة محل تجاري
             </button>
 
             <button
@@ -747,7 +748,9 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-300">سعر باقة الإعلان التجاري ($)</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-300">
+                    سعر افتراضي للمحل في لوحة الأدمن ($ · مخفي عن الزوار)
+                  </label>
                   <input
                     type="number"
                     min={1}
@@ -773,10 +776,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-300">شريط إعلان أو تنويه عام (اختياري)</label>
+                <label className="mb-1 block text-xs font-semibold text-slate-300">شريط تنويه عام (اختياري)</label>
                 <input
                   type="text"
-                  placeholder="مثال: عروض خاصة للمطاعم الجديدة في دمشق وحلب..."
+                  placeholder="مثال: علّق على ريل @Syria3d.sy ودعم محافظتك بالمعركة الحية..."
                   value={draftConfig.announcementText}
                   onChange={(e) => setDraftConfig({ ...draftConfig, announcementText: e.target.value })}
                   maxLength={250}
@@ -796,7 +799,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-300">واتساب طلبات الإعلانات</label>
+                  <label className="mb-1 block text-xs font-semibold text-slate-300">واتساب داخلي للتنسيق (مخفي عن الزوار)</label>
                   <input
                     type="text"
                     dir="ltr"
@@ -982,12 +985,32 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       className="rounded-lg border border-white/15 bg-[#121923] px-3 py-2 text-left text-xs text-white"
                     />
                   </div>
-                  <textarea
-                    rows={2}
-                    value={editingBiz.description}
-                    onChange={(e) => setEditingBiz({ ...editingBiz, description: e.target.value })}
-                    className="w-full rounded-lg border border-white/15 bg-[#121923] px-3 py-2 text-xs text-white"
-                  />
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    <textarea
+                      rows={2}
+                      value={editingBiz.description}
+                      onChange={(e) => setEditingBiz({ ...editingBiz, description: e.target.value })}
+                      className="sm:col-span-2 w-full rounded-lg border border-white/15 bg-[#121923] px-3 py-2 text-xs text-white"
+                    />
+                    <div className="rounded-lg border border-amber-500/25 bg-[#121923] p-2">
+                      <label className="mb-1 block text-[11px] font-semibold text-amber-300">
+                        التسعيرة المتفق عليها ($ · سري للأدمن)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={editingBiz.planAmountUsd}
+                        onChange={(e) =>
+                          setEditingBiz({
+                            ...editingBiz,
+                            planAmountUsd: Math.max(1, Math.min(10000, Number(e.target.value) || 1)),
+                          })
+                        }
+                        className="w-full rounded-md border border-white/15 bg-[#18212e] px-2.5 py-1.5 text-xs font-bold text-amber-200 tabular-nums"
+                      />
+                    </div>
+                  </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <label className="cursor-pointer rounded-lg border border-white/15 bg-[#121923] px-2.5 py-1.5 text-[11px] text-amber-300">
@@ -1036,10 +1059,11 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             accentColor: editingBiz.accentColor,
                             logoDataUrl: editingBiz.logoDataUrl,
                             photoDataUrl: editingBiz.photoDataUrl,
+                            planAmountUsd: editingBiz.planAmountUsd,
                           });
                           soundEngine.playSuccessChime();
                           setEditingBiz(null);
-                          setStatusMsg('تم تحديث بيانات المشروع التجاري.');
+                          setStatusMsg('تم تحديث بيانات المحل التجاري والتسعيرة الداخلية.');
                         } finally {
                           setBusyAction(false);
                         }
@@ -1062,7 +1086,8 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   >
                     <div>
                       <div className="text-[11px] text-amber-400">
-                        {CATEGORY_LABELS[biz.category]} · {gov.name} · {biz.isSeed ? 'نموذج جاهز' : 'مضاف بـ $25'}
+                        {CATEGORY_LABELS[biz.category]} · {gov.name} ·{' '}
+                        {biz.isSeed ? 'نموذج جاهز' : `تسعيرة خاصة: $${biz.planAmountUsd}`}
                       </div>
                       <div className="font-display text-sm font-bold text-white">{biz.name}</div>
                       <div className="text-xs text-slate-400" dir="ltr">

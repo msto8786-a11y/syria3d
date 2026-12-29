@@ -56,6 +56,7 @@ interface AdminPortalPageProps {
       accentColor: string;
       logoDataUrl?: string;
       photoDataUrl?: string;
+      planAmountUsd?: number;
     },
   ) => Promise<void>;
   onDeleteEntity: (kind: 'house' | 'business', id: string, isSeed?: boolean) => Promise<void>;

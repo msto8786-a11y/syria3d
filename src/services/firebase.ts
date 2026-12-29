@@ -704,6 +704,7 @@ export async function updateBusinessAdmin(
     accentColor: string;
     logoDataUrl?: string;
     photoDataUrl?: string;
+    planAmountUsd?: number;
   },
 ): Promise<void> {
   const path = `businesses/${id}`;
@@ -720,6 +721,9 @@ export async function updateBusinessAdmin(
     accentColor: sanitizeHexColor(updates.accentColor, '#d97706'),
     updatedAt: serverTimestamp(),
   };
+  if (typeof updates.planAmountUsd === 'number' && Number.isFinite(updates.planAmountUsd)) {
+    payload.planAmountUsd = Math.max(1, Math.min(10000, Math.round(updates.planAmountUsd)));
+  }
   if (updates.logoDataUrl) {
     payload.logoDataUrl = updates.logoDataUrl.slice(0, 180000);
   }

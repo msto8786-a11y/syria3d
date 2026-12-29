@@ -421,7 +421,7 @@ export function createBusinessBillboardTexture(
     ctx.textAlign = 'right';
     ctx.fillStyle = accentColor;
     ctx.font = 'bold 28px Cairo, sans-serif';
-    ctx.fillText(`${categoryLabel} · إعلان مميز`, 600, 66);
+    ctx.fillText(`${categoryLabel} · سوريتنا 3D`, 600, 66);
 
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 46px Cairo, sans-serif';

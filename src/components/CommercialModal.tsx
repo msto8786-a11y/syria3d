@@ -55,6 +55,7 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
   const [logoDataUrl, setLogoDataUrl] = useState<string | undefined>();
   const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>();
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('field_visit');
+  const [agreedPriceUsd, setAgreedPriceUsd] = useState<number>(priceUsd);
   const [cardLast4, setCardLast4] = useState('4242');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -68,9 +69,10 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
           ? initialNeighborhoodId
           : gov.neighborhoods[0].id,
       );
+      setAgreedPriceUsd(priceUsd);
       setErrorMsg(null);
     }
-  }, [isOpen, initialGovId, initialNeighborhoodId]);
+  }, [isOpen, initialGovId, initialNeighborhoodId, priceUsd]);
 
   if (!isOpen) return null;
 
@@ -109,6 +111,8 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
       return;
     }
 
+    const safePrice = Math.max(1, Math.min(10000, Math.round(Number(agreedPriceUsd) || priceUsd || 25)));
+
     setSubmitting(true);
     try {
       await onSubmitBusiness({
@@ -122,7 +126,7 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
         logoDataUrl,
         photoDataUrl,
         accentColor,
-        planAmountUsd: priceUsd,
+        planAmountUsd: safePrice,
         paymentMethod,
         cardLast4: paymentMethod === 'card' ? cardLast4.slice(-4) : undefined,
       });
@@ -152,10 +156,10 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
           </div>
           <div>
             <h2 className="font-display text-lg font-bold text-white sm:text-xl">
-              إضافة مشروع تجاري جديد (لوحة الأدمن) · ${priceUsd}
+              إضافة محل تجاري جديد (لوحة الأدمن فقط)
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              بناء مجسم 3D خاص بالمطعم أو المتجر مع اللوغو والصور الداخلية وأزرار واتساب وإنستغرام.
+              يُضاف المحل والتسعيرة المتفق عليها ميدانياً هنا بشكل سري للأدمن، بدون ظهور أي أسعار للزوار في الموقع.
             </p>
           </div>
         </div>
@@ -340,16 +344,34 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
             </div>
           </div>
 
-          {paymentMethod === 'field_visit' && (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3 text-xs text-emerald-200">
-              يتم التحصيل الميداني مباشرةً من المحل أو المطعم عبر فريق سوريتنا 3D ثم تفعيل المجسم فوراً داخل الحي.
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-amber-500/25 bg-[#18212e] p-3.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-amber-300">
+                التسعيرة المتفق عليها مع صاحب المحل ($ USD — سري للأدمن)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={10000}
+                value={agreedPriceUsd}
+                onChange={(e) => setAgreedPriceUsd(Math.max(1, Math.min(10000, Number(e.target.value) || 1)))}
+                className="min-h-[42px] w-full rounded-lg border border-amber-400/35 bg-[#111722] px-3 py-2 text-base font-bold text-amber-200 tabular-nums focus:border-amber-400 focus:outline-none sm:text-sm"
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                تُحفظ فقط في سجل الفواتير الداخلي للأدمن ولا تظهر للزوار أبداً.
+              </p>
             </div>
-          )}
+            <div className="flex items-center rounded-lg border border-emerald-500/25 bg-emerald-950/25 p-3 text-xs leading-relaxed text-emerald-200">
+              {paymentMethod === 'field_visit'
+                ? 'تحصيل ميداني عبر مندوب الفريق مباشرةً من المحل أو المطعم، ثم تفعيل المجسم 3D فوراً داخل الحي.'
+                : 'يتم تفعيل المجسم 3D للمحل داخل الحي وتسجيل القيمة المتفق عليها في تبويب الفواتير للأدمن فقط.'}
+            </div>
+          </div>
 
           {paymentMethod === 'card' && (
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-white/10 bg-[#18212e] p-3 sm:grid-cols-3">
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-[11px] text-slate-400">رقم البطاقة</label>
+                <label className="mb-1 block text-[11px] text-slate-400">رقم البطاقة (آخر 4 أرقام للسجل)</label>
                 <input
                   type="text"
                   dir="ltr"
@@ -359,9 +381,9 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">قيمة الاشتراك</label>
+                <label className="mb-1 block text-[11px] text-slate-400">المبلغ المتفق عليه</label>
                 <div className="flex h-[34px] items-center justify-center rounded-lg bg-amber-500/15 text-sm font-bold text-amber-300 tabular-nums">
-                  ${priceUsd}.00 USD
+                  ${agreedPriceUsd} USD
                 </div>
               </div>
             </div>
@@ -375,7 +397,7 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
 
           <div className="flex flex-col gap-3 border-t border-white/10 pt-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="text-xs text-slate-400">
-              تسجيل باقة إعلانية · <span className="font-bold text-amber-400 tabular-nums">${priceUsd} USD</span>
+              تسعيرة داخلية (سري للأدمن) · <span className="font-bold text-amber-400 tabular-nums">${agreedPriceUsd} USD</span>
             </div>
 
             <button
@@ -384,11 +406,11 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
               className="flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               {submitting ? (
-                'جاري النشر وبناء المتجر...'
+                'جاري النشر وبناء المحل...'
               ) : (
                 <>
                   <CreditCard className="h-4 w-4" />
-                  اعتماد المشروع (${priceUsd}) وبناءه 3D
+                  اعتماد المحل وبناءه 3D
                 </>
               )}
             </button>
