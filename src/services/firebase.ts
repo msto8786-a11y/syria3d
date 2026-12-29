@@ -22,6 +22,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   writeBatch,
   increment,
   serverTimestamp,
@@ -36,15 +37,18 @@ import {
   GOVERNORATES,
   type AdStatsRecord,
   type AdTrackMetric,
+  type BattleDropEntry,
+  type BattleRoundState,
   type BusinessCategory,
   type BusinessOrderRecord,
   type BusinessRecord,
   type GovernorateId,
   type HouseRecord,
   type HouseStyle,
+  type MapStatsSummary,
+  type PaymentMethod,
   type SiteConfig,
   type TimeOfDay,
-  type VipUpgradeId,
 } from '../data/syriaData';
 
 export const ADMIN_EMAIL = 'sereina1211@gmail.com';
@@ -71,11 +75,11 @@ export const db = createCachedFirestore();
 export const auth = getAuth(app);
 
 export function isAdminUser(user: User | null): boolean {
-  return Boolean(user?.email && user.email.toLowerCase() === ADMIN_EMAIL);
+  return Boolean(user?.email && user.emailVerified && user.email.toLowerCase() === ADMIN_EMAIL);
 }
 
 export function getVisitorId(): string {
-  const key = 'syria3d_visitor_uid';
+  const key = 'syria3d_visitor_id';
   try {
     const existing = localStorage.getItem(key);
     if (existing && /^[a-zA-Z0-9_\-]+$/.test(existing)) return existing;
@@ -265,14 +269,9 @@ function mapHouseDoc(d: QueryDocumentSnapshot<DocumentData>): HouseRecord {
     neighborhoodId: String(data.neighborhoodId || ''),
     style: (data.style as HouseStyle) || 'damascene',
     accentColor: String(data.accentColor || '#e2a84b'),
-    floors: Number(data.floors || 1),
+    floors: Math.max(1, Math.min(4, Number(data.floors || 1))),
     plotIndex: Number(data.plotIndex || 0),
     welcomeNote: data.welcomeNote ? String(data.welcomeNote) : undefined,
-    vipUpgrades: Array.isArray(data.vipUpgrades)
-      ? (data.vipUpgrades.filter((v): v is VipUpgradeId =>
-          ['goldenGlow', 'pool', 'vipCar', 'garden'].includes(String(v)),
-        ) as VipUpgradeId[])
-      : undefined,
     followerConfirmed: Boolean(data.followerConfirmed),
     isPublic: Boolean(data.isPublic),
   };
@@ -297,6 +296,62 @@ export function subscribePublicHouses(
       }
     },
   );
+}
+
+export async function fetchMapStats(): Promise<MapStatsSummary | null> {
+  try {
+    const res = await fetch('/api/map-stats');
+    if (!res.ok) return null;
+    const data = (await res.json()) as MapStatsSummary & { fallback?: boolean };
+    if (data.fallback) return null;
+    return {
+      totalHouses: Number(data.totalHouses || 0),
+      housesByGov: data.housesByGov || {},
+      housesByHood: data.housesByHood || {},
+      topHouses: Array.isArray(data.topHouses) ? data.topHouses : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchNeighborhoodHouses(
+  govId: GovernorateId,
+  neighborhoodId: string,
+): Promise<HouseRecord[] | null> {
+  try {
+    const res = await fetch(
+      `/api/neighborhood-houses?gov=${encodeURIComponent(govId)}&hood=${encodeURIComponent(neighborhoodId)}`,
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { houses?: HouseRecord[]; fallback?: boolean };
+    if (data.fallback || !Array.isArray(data.houses)) return null;
+    return data.houses;
+  } catch {
+    return null;
+  }
+}
+
+export interface HouseSearchResponse {
+  exactMatch: HouseRecord | null;
+  results: HouseRecord[];
+  inFollowerSheet: boolean;
+  matchCount: number;
+  cleanHandle?: string;
+  error?: string;
+}
+
+export async function searchHousesOnline(queryText: string): Promise<HouseSearchResponse> {
+  const res = await fetch(`/api/houses/search?q=${encodeURIComponent(queryText.trim())}`);
+  const data = (await res.json()) as HouseSearchResponse;
+  return {
+    exactMatch: data.exactMatch || null,
+    results: Array.isArray(data.results) ? data.results : [],
+    inFollowerSheet: Boolean(data.inFollowerSheet),
+    matchCount: Number(data.matchCount || 0),
+    cleanHandle: data.cleanHandle,
+    error: data.error,
+  };
 }
 
 function mapBusinessDoc(d: QueryDocumentSnapshot<DocumentData>): BusinessRecord {
@@ -358,7 +413,7 @@ export function subscribeBusinessOrders(
           ownerUid: String(data.ownerUid || ''),
           contactPhone: String(data.contactPhone || ''),
           amountUsd: Number(data.amountUsd || 25),
-          paymentMethod: (data.paymentMethod as 'card' | 'shamcash' | 'zaincash') || 'card',
+          paymentMethod: (data.paymentMethod as PaymentMethod) || 'field_visit',
           cardLast4: data.cardLast4 ? String(data.cardLast4) : undefined,
           status: 'paid',
         };
@@ -385,6 +440,38 @@ function sanitizeHexColor(raw: string | undefined, fallback: string): string {
   return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed : fallback;
 }
 
+const CLAIM_TOKENS_STORAGE_KEY = 'syria3d_claim_tokens_v1';
+
+function saveHouseClaimToken(houseId: string, token: string): void {
+  try {
+    const map = JSON.parse(localStorage.getItem(CLAIM_TOKENS_STORAGE_KEY) || '{}') as Record<string, string>;
+    map[houseId] = token;
+    localStorage.setItem(CLAIM_TOKENS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+export function getHouseClaimToken(houseId: string): string | null {
+  try {
+    const map = JSON.parse(localStorage.getItem(CLAIM_TOKENS_STORAGE_KEY) || '{}') as Record<string, string>;
+    const token = map[houseId];
+    return typeof token === 'string' && /^[a-f0-9]{48}$/.test(token) ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearHouseClaimToken(houseId: string): void {
+  try {
+    const map = JSON.parse(localStorage.getItem(CLAIM_TOKENS_STORAGE_KEY) || '{}') as Record<string, string>;
+    delete map[houseId];
+    localStorage.setItem(CLAIM_TOKENS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
 export async function createFollowerHouse(input: {
   instagramHandle: string;
   governorateId: GovernorateId;
@@ -394,23 +481,26 @@ export async function createFollowerHouse(input: {
   floors: number;
   plotIndex: number;
   welcomeNote?: string;
-}): Promise<string> {
-  let currentUser = auth.currentUser;
-  if (!currentUser) {
-    currentUser = await signInWithGoogleAdmin();
-  }
+}): Promise<{ id: string; house?: HouseRecord; alreadyExisted?: boolean }> {
   const cleanHandle = input.instagramHandle.trim().replace(/^@+/, '').slice(0, 40);
   if (!/^[a-zA-Z0-9._]{2,40}$/.test(cleanHandle)) {
-    throw new Error('يرجى كتابة اسم حساب إنستغرام صحيح (أحرف إنجليزية، أرقام، نقطة أو _ فقط).');
+    throw new Error('اكتب يوزر إنستغرام صحيح (حروف إنكليزي وأرقام ونقطة أو _ بس).');
   }
 
-  const idToken = await currentUser.getIdToken();
+  // Zero-friction: no forced Google Sign-In; attach Google ID token only if already signed in
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (auth.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      headers.Authorization = `Bearer ${idToken}`;
+    } catch {
+      // Proceed without token if expired
+    }
+  }
+
   const res = await fetch('/api/houses', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
+    headers,
     body: JSON.stringify({
       instagramHandle: `@${cleanHandle}`,
       governorateId: input.governorateId,
@@ -423,21 +513,67 @@ export async function createFollowerHouse(input: {
     }),
   });
 
-  let data: { id?: string; error?: string } = {};
+  let data: {
+    id?: string;
+    house?: HouseRecord;
+    claimToken?: string;
+    existingHouse?: HouseRecord;
+    error?: string;
+  } = {};
   try {
-    data = (await res.json()) as { id?: string; error?: string };
+    data = (await res.json()) as {
+      id?: string;
+      house?: HouseRecord;
+      claimToken?: string;
+      existingHouse?: HouseRecord;
+      error?: string;
+    };
   } catch {
-    throw new Error('تعذر حفظ البيت في الخادم، يرجى المحاولة مرة أخرى.');
+    throw new Error('تعذر حفظ البيت بالخادم هلق، جرّب مرة تانية.');
+  }
+
+  if (res.status === 409 && data.existingHouse) {
+    return { id: data.existingHouse.id, house: data.existingHouse, alreadyExisted: true };
   }
 
   if (!res.ok || !data.id) {
     throw new Error(
       data.error ||
-        `عذراً، تعذر بناء البيت للحساب (@${cleanHandle}). تأكد من أنك متابع ومعلّق في @Syria3d.sy ثم حاول مجدداً.`,
+        `عذراً، ما قدرنا نبني البيت للحساب (@${cleanHandle}). تأكد إنك معلّق على @Syria3d.sy وجرّب مرة تانية.`,
     );
   }
 
-  return data.id;
+  if (data.claimToken) {
+    saveHouseClaimToken(data.id, data.claimToken);
+  }
+
+  return { id: data.id, house: data.house };
+}
+
+export async function protectHouseWithGoogle(houseId: string): Promise<{ ownerUid: string }> {
+  const claimToken = getHouseClaimToken(houseId);
+  if (!claimToken) {
+    throw new Error('حماية البيت متاحة فقط من نفس الجهاز اللي بنيت منه البيت أول مرة.');
+  }
+  let currentUser = auth.currentUser;
+  if (!currentUser) {
+    currentUser = await signInWithGoogleAdmin();
+  }
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch(`/api/houses/${encodeURIComponent(houseId)}/protect`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ claimToken }),
+  });
+  const data = (await res.json()) as { ok?: boolean; ownerUid?: string; error?: string };
+  if (!res.ok || !data.ownerUid) {
+    throw new Error(data.error || 'تعذر حماية البيت بحساب Google حالياً.');
+  }
+  clearHouseClaimToken(houseId);
+  return { ownerUid: data.ownerUid };
 }
 
 export async function updateHouseAdmin(
@@ -450,28 +586,20 @@ export async function updateHouseAdmin(
     accentColor: string;
     floors: number;
     welcomeNote?: string;
-    vipUpgrades?: VipUpgradeId[];
   },
 ): Promise<void> {
   const path = `houses/${id}`;
   const cleanHandle = updates.instagramHandle.trim().replace(/^@+/, '').slice(0, 40);
   const formattedHandle = `@${cleanHandle}`;
-  const validUpgrades = Array.from(
-    new Set(
-      (updates.vipUpgrades || []).filter((u): u is VipUpgradeId =>
-        ['goldenGlow', 'pool', 'vipCar', 'garden'].includes(u),
-      ),
-    ),
-  );
   const payload: Record<string, unknown> = {
     instagramHandle: formattedHandle,
     governorateId: updates.governorateId,
     neighborhoodId: updates.neighborhoodId,
     style: updates.style,
     accentColor: sanitizeHexColor(updates.accentColor, '#e2a84b'),
-    floors: Math.max(1, Math.min(10, Math.round(updates.floors))),
+    floors: Math.max(1, Math.min(4, Math.round(updates.floors))),
     welcomeNote: updates.welcomeNote ? updates.welcomeNote.trim().slice(0, 200) : '',
-    vipUpgrades: validUpgrades,
+    vipUpgrades: deleteField(),
     updatedAt: serverTimestamp(),
   };
   try {
@@ -494,7 +622,7 @@ export async function createCommercialBusinessWithOrder(input: {
   accentColor: string;
   plotIndex: number;
   planAmountUsd?: number;
-  paymentMethod: 'card' | 'shamcash' | 'zaincash';
+  paymentMethod: PaymentMethod;
   cardLast4?: string;
 }): Promise<string> {
   const adminUid = auth.currentUser?.uid || getVisitorId();
@@ -539,7 +667,7 @@ export async function createCommercialBusinessWithOrder(input: {
   };
 
   const cleanCardLast4 = (input.cardLast4 || '').replace(/[^0-9]/g, '').slice(-4);
-  if (/^[0-9]{4}$/.test(cleanCardLast4)) {
+  if (input.paymentMethod === 'card' && /^[0-9]{4}$/.test(cleanCardLast4)) {
     orderPayload.cardLast4 = cleanCardLast4;
   }
 
@@ -795,39 +923,61 @@ export async function toggleHouseSalam(houseId: string): Promise<{ saidSalam: bo
   }
 }
 
-export interface BattleVotesSummary {
-  counts: Partial<Record<GovernorateId, number>>;
-  userVotedGovId: GovernorateId | null;
-}
-
-export function subscribeBattleVotes(
+export function subscribeBattleRound(
   roundId: string,
-  currentUid: string | null,
-  onData: (summary: BattleVotesSummary) => void,
+  onData: (state: BattleRoundState) => void,
 ): Unsubscribe {
   const safeRound = roundId.trim();
-  const empty: BattleVotesSummary = { counts: {}, userVotedGovId: null };
-  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(safeRound)) {
+  const empty: BattleRoundState = {
+    roundId: safeRound,
+    scores: {},
+    totalSoldiers: 0,
+    recentDrops: [],
+  };
+  if (!/^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(safeRound)) {
     onData(empty);
     return () => {};
   }
-  const colRef = collection(db, 'battleVotes', safeRound, 'votes');
+  const ref = doc(db, 'battleRounds', safeRound);
   return onSnapshot(
-    colRef,
+    ref,
     (snap) => {
-      const counts: Partial<Record<GovernorateId, number>> = {};
-      let userVotedGovId: GovernorateId | null = null;
-      snap.docs.forEach((d) => {
-        const data = d.data();
-        const govId = data.governorateId as GovernorateId | undefined;
-        if (govId) {
-          counts[govId] = (counts[govId] || 0) + 1;
-          if (currentUid && d.id === currentUid) {
-            userVotedGovId = govId;
-          }
+      if (!snap.exists()) {
+        onData(empty);
+        return;
+      }
+      const data = snap.data();
+      const rawScores = (data.scores && typeof data.scores === 'object' ? data.scores : {}) as Record<string, unknown>;
+      const scores: Partial<Record<GovernorateId, number>> = {};
+      for (const [k, v] of Object.entries(rawScores)) {
+        if (VALID_GOV_IDS.has(k)) {
+          scores[k as GovernorateId] = Math.max(0, Number(v || 0));
         }
-      });
-      onData({ counts, userVotedGovId });
+      }
+      const rawDrops = Array.isArray(data.recentDrops) ? data.recentDrops : [];
+      const recentDrops: BattleDropEntry[] = rawDrops
+        .map((item) => {
+          const obj = (item || {}) as Record<string, unknown>;
+          const govId = String(obj.govId || '');
+          if (!VALID_GOV_IDS.has(govId)) return null;
+          return {
+            id: String(obj.id || ''),
+            govId: govId as GovernorateId,
+            actor: String(obj.actor || 'متابع سوري').slice(0, 44),
+            points: Math.max(1, Number(obj.points || 1)),
+            source:
+              obj.source === 'comment' || obj.source === 'house' ? obj.source : 'rally',
+            ts: Number(obj.ts || Date.now()),
+          } as BattleDropEntry;
+        })
+        .filter((x): x is BattleDropEntry => x !== null)
+        .slice(0, 18);
+
+      const totalSoldiers = Number(
+        data.totalSoldiers ??
+          Object.values(scores).reduce((sum, n) => sum + (n || 0), 0),
+      );
+      onData({ roundId: safeRound, scores, totalSoldiers, recentDrops });
     },
     () => {
       onData(empty);
@@ -835,31 +985,59 @@ export function subscribeBattleVotes(
   );
 }
 
-export async function castGovernorateBattleVote(
-  roundId: string,
+export async function dropBattleSoldier(
   governorateId: GovernorateId,
-): Promise<void> {
-  const safeRound = roundId.trim();
-  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(safeRound)) {
-    throw new Error('معرّف الجولة غير صالح');
-  }
-  let currentUser = auth.currentUser;
-  if (!currentUser) {
-    currentUser = await signInWithGoogleAdmin();
-  }
-  const uid = currentUser.uid;
-  const voteRef = doc(db, 'battleVotes', safeRound, 'votes', uid);
-  const path = `battleVotes/${safeRound}/votes/${uid}`;
-  try {
-    await setDoc(voteRef, {
-      roundId: safeRound,
-      userId: uid,
+  actorName?: string,
+): Promise<BattleRoundState> {
+  const res = await fetch('/api/battle/rally', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
       governorateId,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+      actorName: actorName?.trim().slice(0, 40) || undefined,
+      visitorId: getVisitorId(),
+    }),
+  });
+  const data = (await res.json()) as { ok?: boolean; round?: BattleRoundState; error?: string };
+  if (!res.ok || !data.round) {
+    throw new Error(data.error || 'تعذر إنزال الجندي هلق، جرّب بعد لحظة.');
   }
+  return data.round;
+}
+
+export async function syncCommentsBatchAdmin(
+  entries: Array<{ handle: string; governorateId?: GovernorateId }>,
+  defaultGovId: GovernorateId,
+  dropBattleOnly = false,
+): Promise<{ created: number; skipped: number; soldiersAdded: number }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('سجّل الدخول بحساب الأدمن أولاً.');
+  }
+  const idToken = await currentUser.getIdToken();
+  const res = await fetch('/api/admin/sync-comments', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({ entries, defaultGovId, dropBattleOnly }),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    created?: number;
+    skipped?: number;
+    soldiersAdded?: number;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'تعذر مزامنة التعليقات حالياً.');
+  }
+  return {
+    created: Number(data.created || 0),
+    skipped: Number(data.skipped || 0),
+    soldiersAdded: Number(data.soldiersAdded || 0),
+  };
 }
 
 export function compressImageToDataUrl(file: File, maxDim = 320, quality = 0.68): Promise<string> {

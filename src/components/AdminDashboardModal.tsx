@@ -19,7 +19,7 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
-  Sparkles,
+  Swords,
   Trash2,
   X,
 } from 'lucide-react';
@@ -29,7 +29,6 @@ import {
   getGovernorateById,
   GOVERNORATES,
   HOUSE_STYLE_LABELS,
-  VIP_UPGRADE_LABELS,
   type AdStatsRecord,
   type BusinessCategory,
   type BusinessOrderRecord,
@@ -39,7 +38,6 @@ import {
   type HouseStyle,
   type SiteConfig,
   type TimeOfDay,
-  type VipUpgradeId,
 } from '../data/syriaData';
 import {
   ADMIN_EMAIL,
@@ -47,6 +45,7 @@ import {
   isAdminUser,
   signInWithGoogleAdmin,
   signOutUser,
+  syncCommentsBatchAdmin,
 } from '../services/firebase';
 import { soundEngine } from '../utils/soundEffects';
 
@@ -75,7 +74,6 @@ interface AdminDashboardModalProps {
       accentColor: string;
       floors: number;
       welcomeNote?: string;
-      vipUpgrades?: VipUpgradeId[];
     },
   ) => Promise<void>;
   onUpdateBusiness: (
@@ -144,6 +142,65 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
     username?: string;
     error?: string;
   } | null>(null);
+  const [batchText, setBatchText] = useState('');
+  const [batchDefaultGov, setBatchDefaultGov] = useState<GovernorateId>('damascus');
+  const [batchDropOnly, setBatchDropOnly] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const handleBatchSyncComments = async () => {
+    const lines = batchText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) return;
+
+    const govNameMap: Array<[string, GovernorateId]> = [
+      ['ريف دمشق', 'rif-dimashq'],
+      ['دمشق', 'damascus'],
+      ['الشام', 'damascus'],
+      ['حلب', 'aleppo'],
+      ['حمص', 'homs'],
+      ['حماة', 'hama'],
+      ['حماه', 'hama'],
+      ['ادلب', 'idlib'],
+      ['إدلب', 'idlib'],
+      ['اللاذقية', 'latakia'],
+      ['لاذقية', 'latakia'],
+      ['طرطوس', 'tartus'],
+    ];
+
+    const entries = lines.slice(0, 50).map((line) => {
+      const handleMatch = line.match(/@?([a-zA-Z0-9._]{2,40})/);
+      const handle = handleMatch ? handleMatch[1] : '';
+      let detectedGov: GovernorateId = batchDefaultGov;
+      for (const [kw, gId] of govNameMap) {
+        if (line.includes(kw)) {
+          detectedGov = gId;
+          break;
+        }
+      }
+      return { handle, governorateId: detectedGov };
+    }).filter((e) => e.handle.length >= 2);
+
+    if (entries.length === 0) {
+      setStatusMsg('لم يتم العثور على أسماء حسابات صالحة في النص.');
+      return;
+    }
+
+    setBatchBusy(true);
+    try {
+      const res = await syncCommentsBatchAdmin(entries, batchDefaultGov, batchDropOnly);
+      soundEngine.playSuccessChime();
+      setBatchText('');
+      setStatusMsg(
+        `تمت المزامنة: بناء ${res.created} بيت جديد (تخطي ${res.skipped}) وإنزال +${res.soldiersAdded} جندي في معركة المحافظات!`,
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'تعذر مزامنة التعليقات.');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const handleTestSheetUser = async () => {
     const clean = sheetTestUser.trim().replace(/^@+/, '');
@@ -1107,19 +1164,19 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       <input
                         type="number"
                         min={1}
-                        max={10}
-                        aria-label="عدد الطوابق (1-10)"
-                        title="عدد الطوابق (1-10)"
+                        max={4}
+                        aria-label="عدد الطوابق (1-4)"
+                        title="عدد الطوابق (1-4)"
                         value={editingHouse.floors}
                         onChange={(e) =>
                           setEditingHouse({
                             ...editingHouse,
-                            floors: Math.max(1, Math.min(10, Number(e.target.value) || 1)),
+                            floors: Math.max(1, Math.min(4, Number(e.target.value) || 1)),
                           })
                         }
                         className="w-full rounded-lg border border-white/15 bg-[#121923] px-3 py-2 text-xs text-white"
                       />
-                      <span className="shrink-0 text-[11px] text-amber-300">طابق (1-10)</span>
+                      <span className="shrink-0 text-[11px] text-amber-300">طابق (1-4)</span>
                     </div>
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -1154,38 +1211,6 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                       ))}
                     </select>
                   </div>
-                  <div className="rounded-xl border border-amber-400/25 bg-[#121923] p-3">
-                    <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-amber-300">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>تطويرات VIP ثلاثية الأبعاد (تظهر فوراً حول البيت)</span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      {(Object.keys(VIP_UPGRADE_LABELS) as VipUpgradeId[]).map((upgradeId) => {
-                        const current = editingHouse.vipUpgrades || [];
-                        const active = current.includes(upgradeId);
-                        return (
-                          <button
-                            key={upgradeId}
-                            type="button"
-                            onClick={() => {
-                              const next = active
-                                ? current.filter((u) => u !== upgradeId)
-                                : [...current, upgradeId];
-                              setEditingHouse({ ...editingHouse, vipUpgrades: next });
-                            }}
-                            className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition-colors ${
-                              active
-                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                                : 'border-white/10 bg-[#18212e] text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            {active && <Check className="h-3 w-3 shrink-0" />}
-                            <span>{VIP_UPGRADE_LABELS[upgradeId]}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
                   <input
                     type="text"
                     value={editingHouse.welcomeNote || ''}
@@ -1208,11 +1233,10 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                             accentColor: editingHouse.accentColor,
                             floors: editingHouse.floors,
                             welcomeNote: editingHouse.welcomeNote,
-                            vipUpgrades: editingHouse.vipUpgrades || [],
                           });
                           soundEngine.playSuccessChime();
                           setEditingHouse(null);
-                          setStatusMsg('تم تحديث بيانات البيت وتطويرات الـ VIP.');
+                          setStatusMsg('تم تحديث بيانات البيت بنجاح.');
                         } finally {
                           setBusyAction(false);
                         }
@@ -1224,6 +1248,59 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   </div>
                 </div>
               )}
+
+              {/* Batch Reel Comments & Battle Soldier Sync (Google Sheet Column A -> Auto-Build + Battle Drop) */}
+              <div className="rounded-xl border border-amber-400/35 bg-[#18212e] p-4 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                  <Swords className="h-4 w-4" />
+                  <span>مزامنة تعليقات ريلز @Syria3d.sy (بناء تلقائي + إنزال جنود المعركة)</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-400">
+                  الصق أسماء المعلّقين من العمود A بـ Google Sheet (سطر لكل حساب، ويمكن كتابة اسم المحافظة بجانب الاسم مثل:{' '}
+                  <span dir="ltr" className="font-mono text-amber-200">@ahmad.sy حلب</span>).
+                </p>
+                <textarea
+                  rows={3}
+                  value={batchText}
+                  onChange={(e) => setBatchText(e.target.value)}
+                  placeholder={'@ahmad.sy دمشق\n@sara_99 حلب\n@omar.sy اللاذقية'}
+                  className="w-full rounded-lg border border-white/15 bg-[#121923] p-2.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="المحافظة الافتراضية"
+                      value={batchDefaultGov}
+                      onChange={(e) => setBatchDefaultGov(e.target.value as GovernorateId)}
+                      className="min-h-[36px] rounded-lg border border-white/15 bg-[#121923] px-2.5 text-xs text-white"
+                    >
+                      {GOVERNORATES.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          افتراضي: {g.name}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={batchDropOnly}
+                        onChange={(e) => setBatchDropOnly(e.target.checked)}
+                        className="accent-amber-500"
+                      />
+                      <span>إنزال جنود للمعركة فقط (بدون بناء بيوت)</span>
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={batchBusy || !batchText.trim()}
+                    onClick={() => void handleBatchSyncComments()}
+                    className="flex min-h-[36px] items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    <Swords className="h-3.5 w-3.5" />
+                    <span>{batchBusy ? 'جارٍ المزامنة...' : 'تنفيذ البناء وإنزال الجنود'}</span>
+                  </button>
+                </div>
+              </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#18212e] p-3">
                 <input
@@ -1251,23 +1328,14 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                   <>
                     {filteredAdminHouses.slice(0, housesLimit).map((house) => {
                       const gov = getGovernorateById(house.governorateId);
-                      const vipCount = house.vipUpgrades?.length || 0;
                       return (
                         <div
                           key={house.id}
                           className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#18212e] p-3.5"
                         >
                           <div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                              <span>
-                                {gov.name} · {HOUSE_STYLE_LABELS[house.style]} · {house.floors} طوابق
-                              </span>
-                              {(vipCount > 0 || house.floors > 4) && (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                                  <Sparkles className="h-2.5 w-2.5" />
-                                  VIP{vipCount > 0 ? ` (${vipCount})` : ''}
-                                </span>
-                              )}
+                            <div className="text-[11px] text-slate-400">
+                              {gov.name} · {HOUSE_STYLE_LABELS[house.style]} · {house.floors} طوابق
                             </div>
                             <div className="font-display text-sm font-bold text-white" dir="ltr">
                               {house.instagramHandle}
@@ -1414,7 +1482,7 @@ export const AdminDashboardModal: React.FC<AdminDashboardModalProps> = ({
                         {ord.businessId}
                       </div>
                       <div className="text-slate-400" dir="ltr">
-                        {ord.contactPhone} · {ord.paymentMethod}
+                        {ord.contactPhone} · {ord.paymentMethod === 'field_visit' ? 'زيارة ميدانية' : ord.paymentMethod}
                       </div>
                     </div>
                     <div className="rounded-lg bg-emerald-500/20 px-3 py-1 font-bold text-emerald-300 tabular-nums">

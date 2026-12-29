@@ -7,45 +7,44 @@ rules_version = '2';
 //   defaultTimeOfDay ('day'|'sunset'|'night'), hiddenSeedIds (optional list <= 10 of valid IDs),
 //   governorateSubtitles (optional map of 8 governorates -> string <= 200),
 //   neighborhoodNames (optional map of 40 known neighborhood IDs -> string <= 80), updatedAt (timestamp)
-// - Collection houses (ID: alphanumeric/_/- <= 128): created exclusively by trusted server (/api/houses)
-//   after verifying Firebase ID token + Google Sheet follower list + per-user quota, or directly by Admin.
-//   Fields: ownerUid (string, immutable), instagramHandle (string matching ^@[a-zA-Z0-9._]{2,40}$, 3..41, immutable for owners),
-//   governorateId (enum), neighborhoodId (valid neighborhood belonging to governorateId), style (enum),
-//   accentColor (#RRGGBB), floors (int 1..4 user / 1..10 admin), plotIndex (int 0..5000),
-//   welcomeNote (optional string <= 200),
-//   vipUpgrades (optional admin-only unique list <= 4 of ['goldenGlow','pool','vipCar','garden']),
+// - Collection houses (ID: alphanumeric/_/- <= 128): created exclusively by trusted server (/api/houses,
+//   /api/admin/sync-comments) after verifying Google Sheet Column A commenters, or directly by Admin.
+//   Fields: ownerUid (string, immutable by clients; unclaimed handle_<hash> houses can only be locked via
+//   server POST /api/houses/:id/protect with Google Auth), instagramHandle (^@[a-zA-Z0-9._]{2,40}$, 3..41),
+//   governorateId (enum), neighborhoodId (valid neighborhood for governorateId), style (enum),
+//   accentColor (#RRGGBB), floors (int 1..4), plotIndex (int 0..5000), welcomeNote (optional string <= 200),
 //   followerConfirmed (bool, immutable for owners), isPublic (bool, immutable for owners),
 //   createdAt (timestamp, immutable), updatedAt (timestamp)
 // - Subcollection houseInteractions/{houseId}/salams/{userId}: houseId (string == parent houseId),
 //   userId (string == request.auth.uid == docId), createdAt (timestamp == request.time) — zero PII
-// - Subcollection battleVotes/{roundId}/votes/{userId}: roundId (calendar-valid YYYY-MM-DD == parent roundId,
-//   bound to live Damascus UTC+3 date on writes), userId (string == request.auth.uid == docId),
-//   governorateId (enum), updatedAt (timestamp == request.time) — zero PII
+// - Collection battleRounds/{roundId} (ID: calendar-valid YYYY-MM-DD): single aggregated live battle doc per
+//   Damascus day updated exclusively by trusted server (/api/battle/rally, /api/houses, /api/admin/sync-comments)
+//   or Admin — zero PII (scores map of 8 governorates, totalSoldiers int, recentDrops list <= 20, updatedAt timestamp)
 // - Collection businesses (ID: alphanumeric/_/- <= 128): ownerUid (string, immutable), name (string 2..80),
-//   category (enum), governorateId (enum), neighborhoodId (valid neighborhood belonging to governorateId),
+//   category (enum), governorateId (enum), neighborhoodId (valid neighborhood for governorateId),
 //   instagramHandle (string <= 60), whatsapp (string 6..32), description (string 5..400),
 //   logoDataUrl (optional webp/jpeg/png base64 data URL <= 180000),
 //   photoDataUrl (optional webp/jpeg/png base64 data URL <= 280000), accentColor (#RRGGBB),
 //   plotIndex (int 0..5000), planAmountUsd (int 1..10000), isActive (bool), isPublic (bool),
 //   createdAt (timestamp, immutable), updatedAt (timestamp)
 // - Collection businessOrders (ID: alphanumeric/_/- <= 128): businessId (string == orderId), ownerUid (string),
-//   contactPhone (string 4..60), amountUsd (int 1..10000), paymentMethod (enum),
+//   contactPhone (string 4..60), amountUsd (int 1..10000),
+//   paymentMethod ('field_visit'|'shamcash'|'zaincash'|'card'),
 //   cardLast4 (optional 4 digits ^[0-9]{4}$), status ('paid'), createdAt (timestamp)
 // - Collection adStats (ID: alphanumeric/_/- <= 128): businessId (string == docId, immutable), viewsCount/entriesCount/
 //   whatsappClicks/instagramClicks (int 0..100000000, created at 0), updatedAt (timestamp)
 //
 // Access Matrix:
 // - siteConfig/main -> get: public; list: deny; create/update: admin only; delete: deny
-// - houses -> get/list: public where isPublic == true or owner or admin;
-//   create: admin only (follower creation runs server-side via POST /api/houses using Cloud Run IAM);
-//   update: admin (ownerUid & createdAt immutable, floors 1..10, vipUpgrades allowed) or
-//           owner (ownerUid, createdAt, followerConfirmed, instagramHandle, vipUpgrades, isPublic immutable; floors <= 4 or unchanged);
-//   delete: owner or admin
+// - houses -> get/list: public where isPublic == true or verified Google owner or admin;
+//   create: admin only (follower auto-build runs server-side via POST /api/houses using Cloud Run IAM);
+//   update: admin (ownerUid & createdAt immutable, floors 1..4) or
+//           verified Google owner (ownerUid, createdAt, followerConfirmed, instagramHandle, isPublic immutable, floors 1..4);
+//   delete: verified Google owner or admin
 // - houseInteractions/{houseId}/salams/{userId} -> get/list: public for public houses (or admin);
 //   create: signed-in user on public house with docId == userId == request.auth.uid; update: deny; delete: owner or admin
-// - battleVotes/{roundId}/votes/{userId} -> get/list: public for calendar-valid roundId;
-//   create/update: signed-in user for live Damascus round only with docId == userId == request.auth.uid;
-//   delete: admin (any valid roundId) or owner (live Damascus round only)
+// - battleRounds/{roundId} -> get: public for calendar-valid YYYY-MM-DD roundId; list: deny;
+//   create/update/delete: admin only (server updates via Cloud Run IAM)
 // - businesses -> get/list: public where isPublic == true or admin; create/update/delete: admin only
 // - businessOrders -> get/list/create/delete: admin only; update: deny
 // - adStats -> get: public for public businesses (null-safe) or admin; list/create/delete: admin only;
@@ -80,22 +79,6 @@ service cloud.firestore {
       return roundId is string &&
         roundId.size() == 10 &&
         roundId.matches('^20[2-9][0-9]-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
-    }
-
-    function pad2(n) {
-      return n < 10 ? ('0' + string(n)) : string(n);
-    }
-
-    function damascusRoundIdAt(ts) {
-      return string((ts + duration.value(3, 'h')).year()) + '-' +
-        pad2((ts + duration.value(3, 'h')).month()) + '-' +
-        pad2((ts + duration.value(3, 'h')).day());
-    }
-
-    function isCurrentDamascusRound(roundId) {
-      return roundId == damascusRoundIdAt(request.time) ||
-        roundId == damascusRoundIdAt(request.time - duration.value(5, 'm')) ||
-        roundId == damascusRoundIdAt(request.time + duration.value(5, 'm'));
     }
 
     function incoming() {
@@ -150,19 +133,48 @@ service cloud.firestore {
       return style in ['damascene', 'aleppine', 'coastal', 'modern'];
     }
 
-    function isValidVipUpgrades(upgrades) {
-      return upgrades is list &&
-        upgrades.size() <= 4 &&
-        upgrades.toSet().size() == upgrades.size() &&
-        upgrades.toSet().hasOnly(['goldenGlow', 'pool', 'vipCar', 'garden']);
-    }
-
     function isValidBusinessCategory(category) {
       return category in ['restaurant', 'cafe', 'shop', 'hotel'];
     }
 
     function isValidMapStringEntry(m, k, maxLen) {
       return !(k in m) || (m[k] is string && m[k].size() <= maxLen);
+    }
+
+    function isValidMapIntEntry(m, k, maxVal) {
+      return !(k in m) || (m[k] is int && m[k] >= 0 && m[k] <= maxVal);
+    }
+
+    function isValidBattleScoresMap(scores) {
+      return scores is map &&
+        scores.keys().hasOnly([
+          'damascus',
+          'rif-dimashq',
+          'aleppo',
+          'homs',
+          'hama',
+          'idlib',
+          'tartus',
+          'latakia'
+        ]) &&
+        isValidMapIntEntry(scores, 'damascus', 100000000) &&
+        isValidMapIntEntry(scores, 'rif-dimashq', 100000000) &&
+        isValidMapIntEntry(scores, 'aleppo', 100000000) &&
+        isValidMapIntEntry(scores, 'homs', 100000000) &&
+        isValidMapIntEntry(scores, 'hama', 100000000) &&
+        isValidMapIntEntry(scores, 'idlib', 100000000) &&
+        isValidMapIntEntry(scores, 'tartus', 100000000) &&
+        isValidMapIntEntry(scores, 'latakia', 100000000);
+    }
+
+    function isValidBattleRound(data) {
+      return data.keys().hasAll(['roundId', 'scores', 'totalSoldiers', 'updatedAt']) &&
+        data.keys().hasOnly(['roundId', 'scores', 'totalSoldiers', 'recentDrops', 'updatedAt']) &&
+        isValidRoundId(data.roundId) &&
+        isValidBattleScoresMap(data.scores) &&
+        data.totalSoldiers is int && data.totalSoldiers >= 0 && data.totalSoldiers <= 800000000 &&
+        (!('recentDrops' in data) || (data.recentDrops is list && data.recentDrops.size() <= 20)) &&
+        data.updatedAt is timestamp;
     }
 
     function isValidGovSubtitles(subtitles) {
@@ -241,7 +253,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ownerUid', 'instagramHandle', 'governorateId', 'neighborhoodId',
           'style', 'accentColor', 'floors', 'plotIndex', 'welcomeNote',
-          'vipUpgrades', 'followerConfirmed', 'isPublic', 'createdAt', 'updatedAt'
+          'followerConfirmed', 'isPublic', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerUid) &&
         data.instagramHandle is string &&
@@ -252,10 +264,9 @@ service cloud.firestore {
         isValidNeighborhoodForGov(data.governorateId, data.neighborhoodId) &&
         isValidHouseStyle(data.style) &&
         isValidHexColor(data.accentColor) &&
-        data.floors is int && data.floors >= 1 && data.floors <= 10 &&
+        data.floors is int && data.floors >= 1 && data.floors <= 4 &&
         data.plotIndex is int && data.plotIndex >= 0 && data.plotIndex <= 5000 &&
         (!('welcomeNote' in data) || (data.welcomeNote is string && data.welcomeNote.size() <= 200)) &&
-        (!('vipUpgrades' in data) || isValidVipUpgrades(data.vipUpgrades)) &&
         data.followerConfirmed is bool &&
         data.isPublic is bool &&
         data.createdAt is timestamp &&
@@ -268,15 +279,6 @@ service cloud.firestore {
         isValidId(data.houseId) &&
         isValidId(data.userId) &&
         data.createdAt is timestamp;
-    }
-
-    function isValidBattleVote(data) {
-      return data.keys().hasAll(['roundId', 'userId', 'governorateId', 'updatedAt']) &&
-        data.keys().hasOnly(['roundId', 'userId', 'governorateId', 'updatedAt']) &&
-        isValidRoundId(data.roundId) &&
-        isValidId(data.userId) &&
-        isValidGovernorate(data.governorateId) &&
-        data.updatedAt is timestamp;
     }
 
     function isPublicHouse(houseId) {
@@ -337,7 +339,7 @@ service cloud.firestore {
         isValidId(data.ownerUid) &&
         data.contactPhone is string && data.contactPhone.size() >= 4 && data.contactPhone.size() <= 60 &&
         data.amountUsd is int && data.amountUsd >= 1 && data.amountUsd <= 10000 &&
-        data.paymentMethod in ['card', 'shamcash', 'zaincash'] &&
+        data.paymentMethod in ['field_visit', 'card', 'shamcash', 'zaincash'] &&
         (!('cardLast4' in data) || (data.cardLast4 is string && data.cardLast4.matches('^[0-9]{4}$'))) &&
         data.status == 'paid' &&
         data.createdAt is timestamp;
@@ -408,7 +410,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Public follower houses: client creation is Admin-only; follower house creation runs server-side via POST /api/houses
+    // Public follower houses (1-4 floors; client creation is Admin-only; follower auto-build runs server-side via POST /api/houses)
     match /houses/{houseId} {
       allow get: if isValidId(houseId) && (
         isAdmin() ||
@@ -436,9 +438,8 @@ service cloud.firestore {
             resource.data.get('ownerUid', '') == request.auth.uid &&
             incoming().followerConfirmed == true &&
             areImmutableFieldsUnchanged([
-              'ownerUid', 'createdAt', 'followerConfirmed', 'instagramHandle', 'vipUpgrades', 'isPublic'
-            ]) &&
-            (incoming().floors <= 4 || incoming().floors == resource.data.get('floors', 1))
+              'ownerUid', 'createdAt', 'followerConfirmed', 'instagramHandle', 'isPublic'
+            ])
           )
         );
       allow delete: if isAuthenticated() &&
@@ -468,33 +469,16 @@ service cloud.firestore {
         );
     }
 
-    // Daily Syria Governorates Battle votes (1 verified vote per signed-in user for current Damascus round, zero PII)
-    match /battleVotes/{roundId}/votes/{userId} {
-      allow get, list: if isValidRoundId(roundId);
-      allow create: if isAuthenticated() &&
+    // Daily Syria Governorates Battle aggregated live scoreboard (1 doc read per round; server-written via Cloud Run IAM or Admin)
+    match /battleRounds/{roundId} {
+      allow get: if isValidRoundId(roundId);
+      allow list: if false;
+      allow create, update: if isAdmin() &&
         isValidRoundId(roundId) &&
-        isCurrentDamascusRound(roundId) &&
-        isValidId(userId) &&
-        request.auth.uid == userId &&
-        isValidBattleVote(incoming()) &&
+        isValidBattleRound(incoming()) &&
         incoming().roundId == roundId &&
-        incoming().userId == request.auth.uid &&
         incoming().updatedAt == request.time;
-      allow update: if isAuthenticated() &&
-        isValidRoundId(roundId) &&
-        isCurrentDamascusRound(roundId) &&
-        isValidId(userId) &&
-        request.auth.uid == userId &&
-        isValidBattleVote(incoming()) &&
-        areImmutableFieldsUnchanged(['roundId', 'userId']) &&
-        incoming().roundId == roundId &&
-        incoming().userId == request.auth.uid &&
-        incoming().updatedAt == request.time;
-      allow delete: if isValidRoundId(roundId) &&
-        isValidId(userId) && (
-          isAdmin() ||
-          (isAuthenticated() && request.auth.uid == userId && isCurrentDamascusRound(roundId))
-        );
+      allow delete: if isAdmin() && isValidRoundId(roundId);
     }
 
     // Public commercial venues (Admin-only creation, edit, and deletion)
@@ -551,7 +535,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(businessId);
     }
 
-    // Private admin-only billing records
+    // Private admin-only billing records (field_visit collection & local payment methods)
     match /businessOrders/{orderId} {
       allow get: if isAdmin() && isValidId(orderId);
       allow list: if isAdmin();

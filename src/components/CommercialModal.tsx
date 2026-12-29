@@ -5,6 +5,7 @@ import {
   GOVERNORATES,
   type BusinessCategory,
   type GovernorateId,
+  type PaymentMethod,
 } from '../data/syriaData';
 import { compressImageToDataUrl } from '../services/firebase';
 
@@ -26,7 +27,7 @@ interface CommercialModalProps {
     photoDataUrl?: string;
     accentColor: string;
     planAmountUsd: number;
-    paymentMethod: 'card' | 'shamcash' | 'zaincash';
+    paymentMethod: PaymentMethod;
     cardLast4?: string;
   }) => Promise<void>;
 }
@@ -53,7 +54,7 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
   const [accentColor, setAccentColor] = useState('#d97706');
   const [logoDataUrl, setLogoDataUrl] = useState<string | undefined>();
   const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>();
-  const [paymentMethod, setPaymentMethod] = useState<'card' | 'shamcash' | 'zaincash'>('card');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('field_visit');
   const [cardLast4, setCardLast4] = useState('4242');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -314,17 +315,18 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-semibold text-slate-300">وسيلة الدفع ($25)</label>
-              <div className="flex items-center gap-1.5">
+              <label className="mb-1.5 block text-xs font-semibold text-slate-300">طريقة التحصيل والتفعيل</label>
+              <div className="flex flex-wrap items-center gap-1.5">
                 {[
-                  { id: 'card', label: 'بطاقة بنكية' },
+                  { id: 'field_visit', label: 'زيارة ميدانية (فريقنا)' },
                   { id: 'shamcash', label: 'شام كاش' },
                   { id: 'zaincash', label: 'زين كاش' },
+                  { id: 'card', label: 'بطاقة بنكية' },
                 ].map((m) => (
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => setPaymentMethod(m.id as 'card' | 'shamcash' | 'zaincash')}
+                    onClick={() => setPaymentMethod(m.id as PaymentMethod)}
                     className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold ${
                       paymentMethod === m.id
                         ? 'border-amber-400 bg-amber-500/20 text-amber-300'
@@ -338,10 +340,16 @@ export const CommercialModal: React.FC<CommercialModalProps> = ({
             </div>
           </div>
 
+          {paymentMethod === 'field_visit' && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3 text-xs text-emerald-200">
+              يتم التحصيل الميداني مباشرةً من المحل أو المطعم عبر فريق سوريتنا 3D ثم تفعيل المجسم فوراً داخل الحي.
+            </div>
+          )}
+
           {paymentMethod === 'card' && (
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-white/10 bg-[#18212e] p-3 sm:grid-cols-3">
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-[11px] text-slate-400">رقم البطاقة (تجريبي للتفعيل الفوري)</label>
+                <label className="mb-1 block text-[11px] text-slate-400">رقم البطاقة</label>
                 <input
                   type="text"
                   dir="ltr"

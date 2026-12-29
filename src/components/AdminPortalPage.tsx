@@ -10,7 +10,6 @@ import type {
   HouseRecord,
   HouseStyle,
   SiteConfig,
-  VipUpgradeId,
 } from '../data/syriaData';
 import {
   ADMIN_EMAIL,
@@ -42,7 +41,6 @@ interface AdminPortalPageProps {
       accentColor: string;
       floors: number;
       welcomeNote?: string;
-      vipUpgrades?: VipUpgradeId[];
     },
   ) => Promise<void>;
   onUpdateBusiness: (

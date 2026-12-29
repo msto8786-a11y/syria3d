@@ -252,6 +252,8 @@ export function buildSyriaMapScene(
   maxAnisotropy: number,
   governorateSubtitles: Partial<Record<GovernorateId, string>> = {},
   leadingGovId: GovernorateId | null = null,
+  govHouseCounts: Partial<Record<GovernorateId, number>> = {},
+  govBattleScores: Partial<Record<GovernorateId, number>> = {},
 ): SyriaMapHandle {
   const group = new THREE.Group();
   const raycastTargets: THREE.Object3D[] = [];
@@ -586,6 +588,25 @@ export function buildSyriaMapScene(
       disposables.push(crownMat, crownBandGeom, spikeGeom, auraGeom, auraMat);
     }
 
+    // Orbiting 3D battle soldier sparks around governorates participating in today's battle
+    const battlePts = govBattleScores[gov.id] || 0;
+    if (battlePts > 0) {
+      const orbGroup = new THREE.Group();
+      const orbCount = Math.min(8, Math.max(2, Math.ceil(Math.log2(battlePts + 1) * 1.6)));
+      const orbGeom = new THREE.SphereGeometry(0.16, 8, 6);
+      const orbMat = new THREE.MeshBasicMaterial({ color: gov.accentColor });
+      for (let o = 0; o < orbCount; o++) {
+        const ang = (o / orbCount) * Math.PI * 2;
+        const orb = new THREE.Mesh(orbGeom, orbMat);
+        orb.position.set(Math.cos(ang) * 2.25, 2.5 + (o % 2) * 0.55, Math.sin(ang) * 2.25);
+        orbGroup.add(orb);
+      }
+      orbGroup.position.set(gx, 0, gz);
+      group.add(orbGroup);
+      animatedBeacons.push(orbGroup);
+      disposables.push(orbGeom, orbMat);
+    }
+
     // Surrounding miniature neighborhood blocks + mosque domes around each governorate hub
     for (let k = 0; k < 6; k++) {
       const ang = (k / 6) * Math.PI * 2 + govIdx * 0.4;
@@ -609,11 +630,16 @@ export function buildSyriaMapScene(
     shadow.position.set(gx, 1.25, gz);
     group.add(shadow);
 
-    const hCount = houses.filter((h) => h.governorateId === gov.id).length;
+    const hCount =
+      typeof govHouseCounts[gov.id] === 'number'
+        ? govHouseCounts[gov.id]!
+        : houses.filter((h) => h.governorateId === gov.id).length;
     const bCount = businesses.filter((b) => b.governorateId === gov.id).length;
     const subtitleLine = governorateSubtitles[gov.id]
       ? governorateSubtitles[gov.id]!.slice(0, 22)
-      : `${gov.landmarkName} · ${hCount + bCount}`;
+      : battlePts > 0
+        ? `⚔️ ${battlePts} جندي · ${hCount} بيت`
+        : `${gov.landmarkName} · ${hCount + bCount}`;
 
     const badgeTex = createGovernorateBadgeTexture(
       gov.name,

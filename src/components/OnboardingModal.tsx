@@ -21,6 +21,7 @@ interface OnboardingModalProps {
   isOpen: boolean;
   initialGovId: GovernorateId;
   initialNeighborhoodId: string;
+  initialHandle?: string;
   officialInstagram?: string;
   onClose: () => void;
   onSubmitHouse: (data: {
@@ -49,6 +50,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   isOpen,
   initialGovId,
   initialNeighborhoodId,
+  initialHandle = '',
   officialInstagram = '@Syria3d.sy',
   onClose,
   onSubmitHouse,
@@ -56,7 +58,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [govId, setGovId] = useState<GovernorateId>(initialGovId);
   const activeGov = GOVERNORATES.find((g) => g.id === govId) ?? GOVERNORATES[0];
   const [neighborhoodId, setNeighborhoodId] = useState<string>(initialNeighborhoodId);
-  const [instagramHandle, setInstagramHandle] = useState('');
+  const [instagramHandle, setInstagramHandle] = useState(initialHandle);
   const [style, setStyle] = useState<HouseStyle>('damascene');
   const [accentColor, setAccentColor] = useState('#e2a84b');
   const [floors, setFloors] = useState(2);
@@ -76,12 +78,15 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           ? initialNeighborhoodId
           : gov.neighborhoods[0].id,
       );
+      if (initialHandle) {
+        setInstagramHandle(initialHandle);
+      }
       setVerifyStatus('idle');
       setVerifiedHandle(null);
       setMatchCount(0);
       setErrorMsg(null);
     }
-  }, [isOpen, initialGovId, initialNeighborhoodId]);
+  }, [isOpen, initialGovId, initialNeighborhoodId, initialHandle]);
 
   if (!isOpen) return null;
 
@@ -101,7 +106,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const verifyUsernameWithSheet = async (): Promise<boolean> => {
     const clean = instagramHandle.trim().replace(/^@+/, '');
     if (clean.length < 2) {
-      setErrorMsg('يرجى كتابة اسم حسابك على إنستغرام أولاً.');
+      setErrorMsg('اكتب يوزرك بإنستغرام أول شي.');
       return false;
     }
 
@@ -117,7 +122,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
 
       if (!res.ok) {
         setVerifyStatus('error');
-        setErrorMsg(data.error || 'تعذر التحقق من الحساب حالياً.');
+        setErrorMsg(data.error || 'ما قدرنا نتحقق من الحساب هلق.');
         return false;
       }
 
@@ -134,7 +139,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       return false;
     } catch {
       setVerifyStatus('error');
-      setErrorMsg('تعذر الاتصال بخدمة التحقق من قائمة المتابعين، حاول مرة أخرى.');
+      setErrorMsg('في مشكلة بالاتصال بقائمة التحقق هلق، جرّب مرة تانية.');
       return false;
     }
   };
@@ -144,7 +149,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
     setErrorMsg(null);
 
     if (instagramHandle.trim().replace(/^@+/, '').length < 2) {
-      setErrorMsg('يرجى كتابة اسم حسابك على إنستغرام أولاً.');
+      setErrorMsg('اكتب يوزرك بإنستغرام أول شي.');
       return;
     }
 
@@ -168,7 +173,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       });
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر بناء البيت، حاول مرة أخرى.');
+      setErrorMsg(err instanceof Error ? err.message : 'ما قدرنا نبني البيت هلق، جرّب مرة تانية.');
     } finally {
       setSubmitting(false);
     }
@@ -198,10 +203,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           </div>
           <div>
             <h2 className="font-display text-lg font-bold text-white sm:text-xl">
-              بناء بيتك في محافظة {activeGov.name}
+              ابني بيتك بمحافظة {activeGov.name} 🏠
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              اختر الحي واكتب اسم حسابك في إنستغرام ليتم التحقق وبناء بيتك وإنزالك أمام بابه.
+              اختار الحي واكتب يوزرك بإنستغرام فقط — بدون تسجيل دخول Google، وبيتك بينبنى فوراً!
             </p>
           </div>
         </div>

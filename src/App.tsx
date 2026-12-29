@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 import {
   ArrowRight,
   ArrowUp,
+  CircleDot,
   Clapperboard,
   Crown,
   DoorClosed,
@@ -17,13 +18,13 @@ import {
   RotateCcw,
   Search,
   Share2,
-  ShoppingBag,
   SlidersHorizontal,
+  Square,
+  Store,
   Sun,
   Sunset,
   Swords,
   Trophy,
-  UserRound,
   Volume2,
   VolumeX,
   WifiOff,
@@ -33,8 +34,6 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
-  AVATAR_OUTFIT_LABELS,
-  DEFAULT_AVATAR_CONFIG,
   DEFAULT_SITE_CONFIG,
   getDamascusBattleRoundId,
   getGovernorateById,
@@ -44,29 +43,34 @@ import {
   SEED_BUSINESSES,
   SEED_HOUSES,
   type AdStatsRecord,
-  type AvatarConfig,
-  type AvatarOutfit,
+  type BattleRoundState,
   type BusinessCategory,
   type BusinessOrderRecord,
   type BusinessRecord,
   type GovernorateId,
   type HouseRecord,
   type HouseStyle,
+  type MapStatsSummary,
+  type PaymentMethod,
+  type ReelPresetId,
   type SiteConfig,
   type TimeOfDay,
 } from './data/syriaData';
 import {
-  castGovernorateBattleVote,
   createCommercialBusinessWithOrder,
   createFollowerHouse,
   deleteHouseOrBusiness,
+  dropBattleSoldier,
+  fetchMapStats,
+  fetchNeighborhoodHouses,
   getVisitorId,
   isAdminUser,
   resetBusinessAdStats,
   saveSiteConfig,
+  searchHousesOnline,
   subscribeAllAdStats,
   subscribeAuth,
-  subscribeBattleVotes,
+  subscribeBattleRound,
   subscribeBusinessOrders,
   subscribePublicBusinesses,
   subscribePublicHouses,
@@ -74,7 +78,6 @@ import {
   trackBusinessAdEvent,
   updateBusinessAdmin,
   updateHouseAdmin,
-  type BattleVotesSummary,
 } from './services/firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -88,6 +91,12 @@ import {
 } from './components/Syria3DViewport';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import type { GovernorateBattleRow } from './components/GovernorateBattleModal';
+import {
+  isBrowserReelRecordingSupported,
+  startAutomated916ReelRecording,
+  triggerBlobDownload,
+  type ActiveReelRecording,
+} from './utils/reelRecorder';
 import { soundEngine } from './utils/soundEffects';
 
 const OnboardingModal = lazy(() =>
@@ -108,21 +117,14 @@ const AdminPortalPage = lazy(() =>
 const NeighborhoodMiniMap = lazy(() =>
   import('./components/NeighborhoodMiniMap').then((m) => ({ default: m.NeighborhoodMiniMap })),
 );
-const AvatarCustomizerModal = lazy(() =>
-  import('./components/AvatarCustomizerModal').then((m) => ({ default: m.AvatarCustomizerModal })),
-);
 const GovernorateBattleModal = lazy(() =>
   import('./components/GovernorateBattleModal').then((m) => ({ default: m.GovernorateBattleModal })),
 );
 const LeaderboardModal = lazy(() =>
   import('./components/LeaderboardModal').then((m) => ({ default: m.LeaderboardModal })),
 );
-const ShopModal = lazy(() =>
-  import('./components/ShopModal').then((m) => ({ default: m.ShopModal })),
-);
 
 const USER_HOUSE_CACHE_KEY = 'syria3d_user_house_cache';
-const AVATAR_STORAGE_KEY = 'syria3d_avatar_v1';
 const PRIVATE_ADMIN_PATH = '/portal-syria3d-mgmt-742';
 
 function formatBattleCountdown(ms: number): string {
@@ -133,29 +135,6 @@ function formatBattleCountdown(ms: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-function loadCachedAvatarConfig(): AvatarConfig {
-  try {
-    const raw = localStorage.getItem(AVATAR_STORAGE_KEY);
-    if (!raw) return DEFAULT_AVATAR_CONFIG;
-    const parsed = JSON.parse(raw) as Partial<AvatarConfig>;
-    const outfit =
-      typeof parsed.outfit === 'string' && parsed.outfit in AVATAR_OUTFIT_LABELS
-        ? (parsed.outfit as AvatarOutfit)
-        : DEFAULT_AVATAR_CONFIG.outfit;
-    const skinColor =
-      typeof parsed.skinColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.skinColor)
-        ? parsed.skinColor
-        : DEFAULT_AVATAR_CONFIG.skinColor;
-    const clothesColor =
-      typeof parsed.clothesColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.clothesColor)
-        ? parsed.clothesColor
-        : DEFAULT_AVATAR_CONFIG.clothesColor;
-    return { outfit, skinColor, clothesColor };
-  } catch {
-    return DEFAULT_AVATAR_CONFIG;
-  }
-}
-
 interface InitialDeepLink {
   govId: GovernorateId;
   hoodId: string;
@@ -163,10 +142,62 @@ interface InitialDeepLink {
   kind: 'house' | 'business' | null;
 }
 
+interface AutoShootParams {
+  enabled: boolean;
+  preset: ReelPresetId;
+  govId: GovernorateId | null;
+  hoodId: string | null;
+  handle: string | null;
+  timeOfDay: TimeOfDay | null;
+}
+
+function parseAutoShootParams(): AutoShootParams {
+  const empty: AutoShootParams = {
+    enabled: false,
+    preset: 'battle-arena',
+    govId: null,
+    hoodId: null,
+    handle: null,
+    timeOfDay: null,
+  };
+  if (typeof window === 'undefined') return empty;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autoshoot') !== '1') return empty;
+    const rawPreset = params.get('preset');
+    const preset: ReelPresetId =
+      rawPreset === 'house-spotlight' || rawPreset === 'neighborhood-tour'
+        ? rawPreset
+        : 'battle-arena';
+    const rawGov = params.get('gov');
+    const matchedGov = GOVERNORATES.find((g) => g.id === rawGov) || null;
+    const rawHood = params.get('hood');
+    const matchedHood =
+      matchedGov?.neighborhoods.find((n) => n.id === rawHood)?.id ||
+      matchedGov?.neighborhoods[0]?.id ||
+      null;
+    const rawTime = params.get('time');
+    const timeOfDay: TimeOfDay | null =
+      rawTime === 'day' || rawTime === 'sunset' || rawTime === 'night' ? rawTime : null;
+    const handle = params.get('handle')?.trim().replace(/^@+/, '') || null;
+    return {
+      enabled: true,
+      preset,
+      govId: matchedGov?.id || null,
+      hoodId: matchedHood,
+      handle,
+      timeOfDay,
+    };
+  } catch {
+    return empty;
+  }
+}
+
 function parseInitialDeepLink(): InitialDeepLink | null {
   if (typeof window === 'undefined') return null;
   try {
     const params = new URLSearchParams(window.location.search);
+    if (params.get('autoshoot') === '1') return null;
     const govParam = params.get('gov');
     if (!govParam) return null;
     const gov = GOVERNORATES.find((g) => g.id === govParam);
@@ -206,7 +237,7 @@ function loadCachedUserHouse(): HouseRecord | null {
         neighborhoodId: parsed.neighborhoodId,
         style: (parsed.style as HouseStyle) || 'damascene',
         accentColor: parsed.accentColor || '#e2a84b',
-        floors: Number(parsed.floors || 2),
+        floors: Math.max(1, Math.min(4, Number(parsed.floors || 2))),
         plotIndex: Number(parsed.plotIndex || 0),
         welcomeNote: parsed.welcomeNote,
         followerConfirmed: true,
@@ -225,30 +256,45 @@ function isAdminPath(pathname: string): boolean {
 }
 
 function MainApp() {
+  const autoShoot = useMemo(() => parseAutoShootParams(), []);
   const initialDeepLink = useMemo(() => parseInitialDeepLink(), []);
   const deepLinkOpenedRef = useRef(false);
 
   const [isAdminRoute, setIsAdminRoute] = useState(() => isAdminPath(window.location.pathname));
   const [user, setUser] = useState<User | null>(null);
   const [siteConfig, setSiteConfig] = useState<SiteConfig>(DEFAULT_SITE_CONFIG);
-  const [dbHouses, setDbHouses] = useState<HouseRecord[]>([]);
+
+  // Chunk-loaded houses (only active neighborhood chunk!) + lightweight map stats summary
+  const [mapStats, setMapStats] = useState<MapStatsSummary>({
+    totalHouses: 0,
+    housesByGov: {},
+    housesByHood: {},
+    topHouses: [],
+  });
+  const [chunkHouses, setChunkHouses] = useState<HouseRecord[]>([]);
+  const [adminAllHouses, setAdminAllHouses] = useState<HouseRecord[]>([]);
+  const [chunkFallbackToLive, setChunkFallbackToLive] = useState(false);
+
   const [dbBusinesses, setDbBusinesses] = useState<BusinessRecord[]>([]);
   const [orders, setOrders] = useState<BusinessOrderRecord[]>([]);
   const [adStats, setAdStats] = useState<Record<string, AdStatsRecord>>({});
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  // First screen is the 3D Syrian Map unless opened via a direct deep link
-  const [sceneMode, setSceneMode] = useState<SceneMode>(() =>
-    initialDeepLink ? 'neighborhood' : 'map',
-  );
+  // First screen is the 3D Syria Map directly (unless opened via deep link or autoshoot neighborhood preset)
+  const [sceneMode, setSceneMode] = useState<SceneMode>(() => {
+    if (autoShoot.enabled) {
+      return autoShoot.preset === 'battle-arena' ? 'map' : 'neighborhood';
+    }
+    return initialDeepLink ? 'neighborhood' : 'map';
+  });
   const [activeGovId, setActiveGovId] = useState<GovernorateId>(
-    () => initialDeepLink?.govId ?? 'damascus',
+    () => autoShoot.govId ?? initialDeepLink?.govId ?? 'damascus',
   );
   const [activeNeighborhoodId, setActiveNeighborhoodId] = useState<string>(
-    () => initialDeepLink?.hoodId ?? 'damascus-bab-touma',
+    () => autoShoot.hoodId ?? initialDeepLink?.hoodId ?? 'damascus-bab-touma',
   );
-  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
-  const [walkMode, setWalkMode] = useState(true);
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>(() => autoShoot.timeOfDay ?? 'day');
+  const [walkMode, setWalkMode] = useState(() => !autoShoot.enabled);
   const [interiorTarget, setInteriorTarget] = useState<SelectedInteriorTarget | null>(null);
   const [focusEntityId, setFocusEntityId] = useState<string | null>(
     () => initialDeepLink?.entityId ?? null,
@@ -264,25 +310,30 @@ function MainApp() {
   const [zoomActionSignal, setZoomActionSignal] = useState<{ dir: -1 | 1; seq: number } | null>(null);
   const [jumpSignal, setJumpSignal] = useState(0);
 
-  // Avatar & Daily Governorates Battle
-  const [avatarConfig, setAvatarConfig] = useState<AvatarConfig>(() => loadCachedAvatarConfig());
+  // Daily Syria Governorates Live Battle (single aggregated doc!)
   const [battleRoundId, setBattleRoundId] = useState<string>(() => getDamascusBattleRoundId());
   const [battleMsLeft, setBattleMsLeft] = useState<number>(() => getMsUntilNextDamascusRound());
-  const [battleSummary, setBattleSummary] = useState<BattleVotesSummary>({
-    counts: {},
-    userVotedGovId: null,
+  const [battleRound, setBattleRound] = useState<BattleRoundState>({
+    roundId: getDamascusBattleRoundId(),
+    scores: {},
+    totalSoldiers: 0,
+    recentDrops: [],
   });
 
-  // Admin-only Reels Recording Studio
+  // Programmatic 9:16 Reels Director & Auto-Recorder (Admin Studio + CLI autoshoot)
   const [reelsMode, setReelsMode] = useState(false);
+  const [reelPreset, setReelPreset] = useState<ReelPresetId>(() => autoShoot.preset);
+  const [reelTriggerSeq, setReelTriggerSeq] = useState(0);
   const [reelsFrameGuide, setReelsFrameGuide] = useState(true);
   const [reelsControlsHidden, setReelsControlsHidden] = useState(false);
+  const [recordingPct, setRecordingPct] = useState<number | null>(null);
+  const canvasElRef = useRef<HTMLCanvasElement | null>(null);
+  const activeRecordingRef = useRef<ActiveReelRecording | null>(null);
 
   // Modals & cached user house
   const [showHouseForm, setShowHouseForm] = useState(false);
-  const [showAvatarModal, setShowAvatarModal] = useState(false);
+  const [prefillHandle, setPrefillHandle] = useState('');
   const [showBattleModal, setShowBattleModal] = useState(false);
-  const [showShopModal, setShowShopModal] = useState(false);
   const [leaderboardState, setLeaderboardState] = useState<{
     open: boolean;
     tab: 'residents' | 'governorates' | 'howto';
@@ -303,8 +354,49 @@ function MainApp() {
   const playerPoseRef = useRef<PlayerPose>({ x: 0, z: 0, yaw: 0, walking: false });
   const isFirebaseAdmin = isAdminUser(user) && Boolean(user?.emailVerified);
   const isAdminSessionActive = isAdminRoute && isFirebaseAdmin;
+  const isFilmingActive = autoShoot.enabled || (reelsMode && isFirebaseAdmin);
   const shouldLoadBusinesses =
     sceneMode !== 'map' || directoryState.open || isAdminRoute || showHouseForm;
+
+  const handleCanvasRef = useCallback((el: HTMLCanvasElement | null) => {
+    canvasElRef.current = el;
+  }, []);
+
+  const refreshMapStats = useCallback(async () => {
+    const stats = await fetchMapStats();
+    if (stats) {
+      setMapStats(stats);
+      setChunkFallbackToLive(false);
+    } else {
+      setChunkFallbackToLive(true);
+    }
+  }, []);
+
+  const loadNeighborhoodChunk = useCallback(async (govId: GovernorateId, hoodId: string) => {
+    const chunk = await fetchNeighborhoodHouses(govId, hoodId);
+    if (chunk) {
+      setChunkHouses(chunk);
+      setChunkFallbackToLive(false);
+    } else {
+      setChunkFallbackToLive(true);
+    }
+  }, []);
+
+  // Resolve handle for CLI autoshoot=1&preset=house-spotlight&handle=...
+  useEffect(() => {
+    if (!autoShoot.enabled || !autoShoot.handle) return;
+    void searchHousesOnline(autoShoot.handle).then((res) => {
+      const target = res.exactMatch || res.results[0];
+      if (target) {
+        setActiveGovId(target.governorateId);
+        setActiveNeighborhoodId(target.neighborhoodId);
+        setFocusEntityId(target.id);
+        setSceneMode('neighborhood');
+        setReelPreset('house-spotlight');
+        setReelTriggerSeq((n) => n + 1);
+      }
+    });
+  }, [autoShoot]);
 
   useEffect(() => {
     if (reelsMode && !isFirebaseAdmin) {
@@ -323,7 +415,7 @@ function MainApp() {
   }, [reelsMode, reelsControlsHidden]);
 
   useEffect(() => {
-    if (sceneMode !== 'map' || reelsMode) return;
+    if (sceneMode !== 'map' || isFilmingActive) return;
     const updateClock = () => {
       setBattleMsLeft(getMsUntilNextDamascusRound());
       const currentRound = getDamascusBattleRoundId();
@@ -332,7 +424,7 @@ function MainApp() {
     updateClock();
     const timer = window.setInterval(updateClock, 1000);
     return () => window.clearInterval(timer);
-  }, [sceneMode, reelsMode]);
+  }, [sceneMode, isFilmingActive]);
 
   useEffect(() => {
     const onOnline = () => setIsOffline(false);
@@ -365,33 +457,28 @@ function MainApp() {
     window.history.pushState({}, '', '/');
     setIsAdminRoute(false);
     setReelsMode(true);
+    setReelPreset('battle-arena');
+    setSceneMode('map');
     setReelsFrameGuide(true);
     setReelsControlsHidden(false);
     setWalkMode(false);
     setInteriorTarget(null);
     setTopMenuOpen(false);
     setSelectedEntity(null);
-    setShowAvatarModal(false);
     setShowBattleModal(false);
-    setShowShopModal(false);
     setLeaderboardState((s) => ({ ...s, open: false }));
     setDirectoryState((s) => ({ ...s, open: false }));
+    setReelTriggerSeq((n) => n + 1);
   }, [isFirebaseAdmin]);
 
   const handleExitReelsToAdmin = useCallback(() => {
+    activeRecordingRef.current?.stop();
+    activeRecordingRef.current = null;
+    setRecordingPct(null);
     setReelsMode(false);
     setReelsControlsHidden(false);
     window.history.pushState({}, '', PRIVATE_ADMIN_PATH);
     setIsAdminRoute(true);
-  }, []);
-
-  const handleAvatarChange = useCallback((next: AvatarConfig) => {
-    setAvatarConfig(next);
-    try {
-      localStorage.setItem(AVATAR_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage quota errors
-    }
   }, []);
 
   const showToast = useCallback((msg: string) => {
@@ -401,27 +488,49 @@ function MainApp() {
     }, 3800);
   }, []);
 
+  // Core startup subscriptions (Auth + SiteConfig + Lightweight /api/map-stats)
   useEffect(() => {
     const unsubAuth = subscribeAuth(setUser);
     const unsubCfg = subscribeSiteConfig((cfg) => {
       setSiteConfig(cfg);
-      setTimeOfDay(cfg.defaultTimeOfDay);
+      if (!autoShoot.timeOfDay) {
+        setTimeOfDay(cfg.defaultTimeOfDay);
+      }
     });
-    const unsubHouses = subscribePublicHouses(
-      (list) => setDbHouses(list),
-      (err) => console.error(err),
-    );
+    void refreshMapStats();
+    const statsPoll = window.setInterval(() => {
+      if (!document.hidden && sceneMode === 'map') {
+        void refreshMapStats();
+      }
+    }, 25000);
     return () => {
       unsubAuth();
       unsubCfg();
-      unsubHouses();
+      window.clearInterval(statsPoll);
     };
-  }, []);
+  }, [refreshMapStats, autoShoot.timeOfDay, sceneMode]);
 
+  // Live 1-doc subscription to today's Governorates Battle scoreboard
   useEffect(() => {
-    const unsubBattle = subscribeBattleVotes(battleRoundId, user?.uid ?? null, setBattleSummary);
+    const unsubBattle = subscribeBattleRound(battleRoundId, setBattleRound);
     return () => unsubBattle();
-  }, [battleRoundId, user?.uid]);
+  }, [battleRoundId]);
+
+  // True Chunk Loading: load ONLY the active neighborhood's houses when entering a neighborhood
+  useEffect(() => {
+    if (sceneMode === 'map') return;
+    void loadNeighborhoodChunk(activeGovId, activeNeighborhoodId);
+  }, [sceneMode, activeGovId, activeNeighborhoodId, loadNeighborhoodChunk]);
+
+  // Full live house subscription ONLY for Admin Portal OR fallback when /api/map-stats is unavailable (e.g. offline/local dev)
+  useEffect(() => {
+    if (!isAdminSessionActive && !chunkFallbackToLive) return;
+    const unsubHouses = subscribePublicHouses(
+      (list) => setAdminAllHouses(list),
+      (err) => console.error(err),
+    );
+    return () => unsubHouses();
+  }, [isAdminSessionActive, chunkFallbackToLive]);
 
   useEffect(() => {
     if (!shouldLoadBusinesses) return;
@@ -456,40 +565,78 @@ function MainApp() {
 
   const hiddenSet = useMemo(() => new Set(siteConfig.hiddenSeedIds || []), [siteConfig.hiddenSeedIds]);
 
+  // Active houses rendered in 3D (chunk-only in neighborhoods for blazing Syrian internet performance!)
   const houses = useMemo(() => {
-    const base = [...SEED_HOUSES.filter((h) => !hiddenSet.has(h.id)), ...dbHouses];
-    if (cachedHouse && !base.some((h) => h.id === cachedHouse.id)) {
+    const source = isAdminSessionActive || chunkFallbackToLive ? adminAllHouses : chunkHouses;
+    const base = [...SEED_HOUSES.filter((h) => !hiddenSet.has(h.id)), ...source];
+    if (
+      cachedHouse &&
+      (sceneMode === 'map' || cachedHouse.neighborhoodId === activeNeighborhoodId) &&
+      !base.some((h) => h.id === cachedHouse.id)
+    ) {
       base.push(cachedHouse);
     }
     return base;
-  }, [dbHouses, hiddenSet, cachedHouse]);
+  }, [
+    isAdminSessionActive,
+    chunkFallbackToLive,
+    adminAllHouses,
+    chunkHouses,
+    hiddenSet,
+    cachedHouse,
+    sceneMode,
+    activeNeighborhoodId,
+  ]);
+
   const businesses = useMemo(
     () => [...SEED_BUSINESSES.filter((b) => !hiddenSet.has(b.id)), ...dbBusinesses],
     [dbBusinesses, hiddenSet],
   );
 
-  const battleStandings = useMemo<GovernorateBattleRow[]>(() => {
-    const houseCounts: Partial<Record<GovernorateId, number>> = {};
-    for (const h of houses) {
-      houseCounts[h.governorateId] = (houseCounts[h.governorateId] || 0) + 1;
+  // Combine lightweight server mapStats with fallback live counts when in local dev
+  const effectiveHousesByGov = useMemo<Partial<Record<GovernorateId, number>>>(() => {
+    if (!chunkFallbackToLive && mapStats.totalHouses > 0) {
+      return mapStats.housesByGov;
     }
+    const counts: Partial<Record<GovernorateId, number>> = {};
+    for (const h of adminAllHouses.length > 0 ? adminAllHouses : houses) {
+      counts[h.governorateId] = (counts[h.governorateId] || 0) + 1;
+    }
+    return counts;
+  }, [chunkFallbackToLive, mapStats, adminAllHouses, houses]);
+
+  const totalHousesCount = useMemo(() => {
+    if (!chunkFallbackToLive && mapStats.totalHouses > 0) {
+      return mapStats.totalHouses;
+    }
+    return Math.max(adminAllHouses.length, houses.length);
+  }, [chunkFallbackToLive, mapStats.totalHouses, adminAllHouses.length, houses.length]);
+
+  const topHousesList = useMemo(() => {
+    if (!chunkFallbackToLive && mapStats.topHouses.length > 0) {
+      return mapStats.topHouses;
+    }
+    return adminAllHouses.length > 0 ? adminAllHouses : houses;
+  }, [chunkFallbackToLive, mapStats.topHouses, adminAllHouses, houses]);
+
+  const battleStandings = useMemo<GovernorateBattleRow[]>(() => {
     return GOVERNORATES.map((g) => {
-      const housesCount = houseCounts[g.id] || 0;
-      const rallyVotes = battleSummary.counts[g.id] || 0;
+      const housesCount = effectiveHousesByGov[g.id] || 0;
+      const rallySoldiers = battleRound.scores[g.id] || 0;
       return {
         govId: g.id,
         name: g.name,
         accentColor: g.accentColor,
         housesCount,
-        rallyVotes,
-        totalScore: housesCount * 3 + rallyVotes,
+        rallySoldiers,
+        totalScore: housesCount * 3 + rallySoldiers,
       };
     }).sort((a, b) => {
       if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
-      if (b.housesCount !== a.housesCount) return b.housesCount - a.housesCount;
+      if (b.rallySoldiers !== a.rallySoldiers) return b.rallySoldiers - a.rallySoldiers;
       return a.name.localeCompare(b.name, 'ar');
     });
-  }, [houses, battleSummary.counts]);
+  }, [effectiveHousesByGov, battleRound.scores]);
 
   const leadingGovRow = battleStandings[0]?.totalScore > 0 ? battleStandings[0] : null;
   const leadingGovId: GovernorateId | null = leadingGovRow ? leadingGovRow.govId : null;
@@ -502,13 +649,13 @@ function MainApp() {
   const activeNeighborhoodLabel =
     siteConfig.neighborhoodNames[activeNeighborhood.id] || activeNeighborhood.name;
 
-  const handleVoteGovernorate = useCallback(
-    async (govId: GovernorateId) => {
-      await castGovernorateBattleVote(battleRoundId, govId);
-      soundEngine.playSuccessChime();
-      showToast(`تم تسجيل فزعتك لمحافظة ${getGovernorateById(govId).name} في تحدي اليوم!`);
+  const handleDropSoldier = useCallback(
+    async (govId: GovernorateId, actorName?: string) => {
+      const updated = await dropBattleSoldier(govId, actorName || cachedHouse?.instagramHandle);
+      setBattleRound(updated);
+      showToast(`🔥 نزل جندي جديد لمحافظة ${getGovernorateById(govId).name} بساحة المعركة!`);
     },
-    [battleRoundId, showToast],
+    [cachedHouse?.instagramHandle, showToast],
   );
 
   const handleShareEntity = useCallback(
@@ -524,17 +671,17 @@ function MainApp() {
         if (navigator.share) {
           await navigator.share({
             title: `${title} · ${siteConfig.siteTitle}`,
-            text: `تعال زور ${title} في سوريا 3D!`,
+            text: `تعال زور ${title} بسوريتنا 3D!`,
             url: shareUrl,
           });
           return;
         }
       } catch {
-        // Fallback to clipboard if user cancels or share API unavailable
+        // Fallback to clipboard
       }
       try {
         await navigator.clipboard.writeText(shareUrl);
-        showToast('تم نسخ الرابط المباشر! شاركه مع أصدقائك على واتساب وإنستغرام.');
+        showToast('انتسخ الرابط المباشر! ابعتو لرفقاتك ع الواتساب والستوري.');
       } catch {
         showToast(shareUrl);
       }
@@ -542,7 +689,7 @@ function MainApp() {
     [siteConfig.siteTitle, showToast],
   );
 
-  // Auto-open deep-linked house or business once its data arrives
+  // Auto-open deep-linked house or business once its chunk arrives
   useEffect(() => {
     if (!initialDeepLink?.entityId || deepLinkOpenedRef.current) return;
     const targetId = initialDeepLink.entityId;
@@ -598,7 +745,6 @@ function MainApp() {
       setTopMenuOpen(false);
 
       if (cachedHouse && cachedHouse.governorateId === govId) {
-        // Returning resident: go straight to their neighborhood and spawn right at their house doorstep!
         setActiveNeighborhoodId(cachedHouse.neighborhoodId);
         setFocusEntityId(cachedHouse.id);
         setShowHouseForm(false);
@@ -640,6 +786,29 @@ function MainApp() {
     [houses, businesses],
   );
 
+  const persistAndFocusBuiltHouse = useCallback(
+    (built: HouseRecord, toastMessage: string) => {
+      setCachedHouse(built);
+      setChunkHouses((prev) => (prev.some((h) => h.id === built.id) ? prev : [...prev, built]));
+      try {
+        localStorage.setItem(USER_HOUSE_CACHE_KEY, JSON.stringify(built));
+        localStorage.setItem('syria3d_built_house', '1');
+      } catch {
+        // Ignore storage errors
+      }
+      setActiveGovId(built.governorateId);
+      setActiveNeighborhoodId(built.neighborhoodId);
+      setInteriorTarget(null);
+      setWalkMode(true);
+      setSceneMode('neighborhood');
+      setFocusEntityId(built.id);
+      void refreshMapStats();
+      void loadNeighborhoodChunk(built.governorateId, built.neighborhoodId);
+      showToast(toastMessage);
+    },
+    [refreshMapStats, loadNeighborhoodChunk, showToast],
+  );
+
   const handleBuildFollowerHouse = async (data: {
     instagramHandle: string;
     governorateId: GovernorateId;
@@ -650,39 +819,91 @@ function MainApp() {
     welcomeNote?: string;
   }) => {
     const plotIndex = getNextPlotIndex(data.governorateId, data.neighborhoodId);
-    const id = await createFollowerHouse({ ...data, plotIndex });
+    const result = await createFollowerHouse({ ...data, plotIndex });
     soundEngine.playSuccessChime();
-    const cleanHandle = data.instagramHandle.trim().slice(0, 60);
-    const formattedHandle = cleanHandle.startsWith('@') ? cleanHandle : `@${cleanHandle}`;
-    const newCachedHouse: HouseRecord = {
-      id,
-      ownerUid: getVisitorId(),
+    const cleanHandle = data.instagramHandle.trim().replace(/^@+/, '').slice(0, 40);
+    const formattedHandle = `@${cleanHandle}`;
+    const builtHouse: HouseRecord = result.house || {
+      id: result.id,
+      ownerUid: `handle_${cleanHandle.toLowerCase()}`,
       instagramHandle: formattedHandle,
       governorateId: data.governorateId,
       neighborhoodId: data.neighborhoodId,
       style: data.style,
       accentColor: data.accentColor,
-      floors: data.floors,
+      floors: Math.max(1, Math.min(4, data.floors)),
       plotIndex,
       welcomeNote: data.welcomeNote,
       followerConfirmed: true,
       isPublic: true,
     };
-    setCachedHouse(newCachedHouse);
-    try {
-      localStorage.setItem(USER_HOUSE_CACHE_KEY, JSON.stringify(newCachedHouse));
-      localStorage.setItem('syria3d_built_house', '1');
-    } catch {
-      // Ignore storage error
-    }
-    setActiveGovId(data.governorateId);
-    setActiveNeighborhoodId(data.neighborhoodId);
-    setInteriorTarget(null);
-    setWalkMode(true);
-    setSceneMode('neighborhood');
-    setFocusEntityId(id);
-    showToast(`تم بناء بيتك (${formattedHandle}) في ${getGovernorateById(data.governorateId).name}! أهلاً بك أمام منزلك.`);
+    persistAndFocusBuiltHouse(
+      builtHouse,
+      result.alreadyExisted
+        ? `بيتك (${builtHouse.instagramHandle}) كان مبني وجاهز! طرنا فيه مباشرة على باب بيتك.`
+        : `مبروك! انبنى بيتك (${builtHouse.instagramHandle}) في ${getGovernorateById(builtHouse.governorateId).name} ونزل +3 جنود لمحافظتك!`,
+    );
   };
+
+  // 1-Tap Auto-Build straight from "دوّر ع بيتك" when handle is verified in Google Sheet!
+  const handleAutoClaimHouse = useCallback(
+    async (cleanHandle: string, govId: GovernorateId) => {
+      const gov = getGovernorateById(govId);
+      const hood = gov.neighborhoods[Math.floor(Math.random() * gov.neighborhoods.length)] || gov.neighborhoods[0];
+      const styles: HouseStyle[] = ['damascene', 'aleppine', 'coastal', 'modern'];
+      const colors = ['#e2a84b', '#d97b43', '#38bdf8', '#4ade80', '#f43f5e'];
+      const style = styles[cleanHandle.length % styles.length];
+      const accentColor = colors[cleanHandle.charCodeAt(0) % colors.length];
+      const result = await createFollowerHouse({
+        instagramHandle: `@${cleanHandle}`,
+        governorateId: govId,
+        neighborhoodId: hood.id,
+        style,
+        accentColor,
+        floors: 2,
+        plotIndex: 0,
+      });
+      soundEngine.playSuccessChime();
+      setLeaderboardState((s) => ({ ...s, open: false }));
+      const builtHouse: HouseRecord = result.house || {
+        id: result.id,
+        ownerUid: `handle_${cleanHandle.toLowerCase()}`,
+        instagramHandle: `@${cleanHandle}`,
+        governorateId: govId,
+        neighborhoodId: hood.id,
+        style,
+        accentColor,
+        floors: 2,
+        plotIndex: 0,
+        followerConfirmed: true,
+        isPublic: true,
+      };
+      persistAndFocusBuiltHouse(
+        builtHouse,
+        `🎉 انبنى بيتك (${builtHouse.instagramHandle}) تلقائياً بـ ${gov.name} ونزل +3 جنود لمحافظتك!`,
+      );
+    },
+    [persistAndFocusBuiltHouse],
+  );
+
+  const handleHouseProtected = useCallback((houseId: string, ownerUid: string) => {
+    setChunkHouses((prev) => prev.map((h) => (h.id === houseId ? { ...h, ownerUid } : h)));
+    setCachedHouse((prev) => {
+      if (!prev || prev.id !== houseId) return prev;
+      const updated = { ...prev, ownerUid };
+      try {
+        localStorage.setItem(USER_HOUSE_CACHE_KEY, JSON.stringify(updated));
+      } catch {
+        // ignore
+      }
+      return updated;
+    });
+    setSelectedEntity((prev) =>
+      prev && prev.kind === 'house' && prev.data.id === houseId
+        ? { kind: 'house', data: { ...prev.data, ownerUid } }
+        : prev,
+    );
+  }, []);
 
   const handleCreateBusiness = async (data: {
     name: string;
@@ -696,7 +917,7 @@ function MainApp() {
     photoDataUrl?: string;
     accentColor: string;
     planAmountUsd: number;
-    paymentMethod: 'card' | 'shamcash' | 'zaincash';
+    paymentMethod: PaymentMethod;
     cardLast4?: string;
   }) => {
     const plotIndex = getNextPlotIndex(data.governorateId, data.neighborhoodId);
@@ -708,7 +929,7 @@ function MainApp() {
     setWalkMode(true);
     setSceneMode('neighborhood');
     setFocusEntityId(id);
-    showToast(`تم اعتماد "${data.name}" وبناء متجره ثلاثي الأبعاد!`);
+    showToast(`تم اعتماد "${data.name}" وبناء محله ثلاثي الأبعاد داخل الحي!`);
   };
 
   const handleOpenBusiness = useCallback((biz: BusinessRecord) => {
@@ -747,19 +968,20 @@ function MainApp() {
       setTopMenuOpen(false);
 
       if (kind === 'house') {
-        const h = houses.find((x) => x.id === id);
+        const h = houses.find((x) => x.id === id) || topHousesList.find((x) => x.id === id);
         if (h) setSelectedEntity({ kind: 'house', data: h });
       } else {
         const b = businesses.find((x) => x.id === id);
         if (b) handleOpenBusiness(b);
       }
     },
-    [houses, businesses, handleOpenBusiness],
+    [houses, topHousesList, businesses, handleOpenBusiness],
   );
 
   const handleFlyToHouse = useCallback(
     (house: HouseRecord) => {
       setLeaderboardState((s) => ({ ...s, open: false }));
+      setChunkHouses((prev) => (prev.some((h) => h.id === house.id) ? prev : [...prev, house]));
       handleJumpToEntity('house', house.governorateId, house.neighborhoodId, house.id);
     },
     [handleJumpToEntity],
@@ -772,9 +994,79 @@ function MainApp() {
       showToast('تم إخفاء النموذج الافتراضي.');
     } else {
       await deleteHouseOrBusiness(kind, id);
-      showToast(kind === 'house' ? 'تم حذف البيت.' : 'تم حذف المشروع التجاري.');
+      void refreshMapStats();
+      showToast(kind === 'house' ? 'تم حذف البيت.' : 'تم حذف المحل التجاري.');
     }
   };
+
+  const handleStartAutoRecordReel = useCallback(async () => {
+    if (recordingPct !== null) {
+      activeRecordingRef.current?.stop();
+      return;
+    }
+    const canvas = canvasElRef.current;
+    if (!canvas || !isBrowserReelRecordingSupported()) {
+      showToast('المتصفح الحالي ما بيدعم التسجيل المباشر. استخدم سكربت npm run reel:record أو تصوير الشاشة.');
+      return;
+    }
+
+    setReelTriggerSeq((n) => n + 1);
+    const focusedHouse =
+      houses.find((h) => h.id === focusEntityId) || topHousesList[0] || null;
+    const headline =
+      reelPreset === 'battle-arena'
+        ? leadingGovRow
+          ? `⚔️ معركة المحافظات · المتصدّرة ${leadingGovRow.name}`
+          : '⚔️ معركة المحافظات السورية الحية'
+        : reelPreset === 'house-spotlight' && focusedHouse
+          ? `🏠 بيت ${focusedHouse.instagramHandle}`
+          : `✨ جولة في ${activeGov.name} · حي ${activeNeighborhoodLabel}`;
+    const subline =
+      reelPreset === 'battle-arena'
+        ? `${totalHousesCount} بيت سوري · ${battleRound.totalSoldiers} جندي اليوم`
+        : reelPreset === 'house-spotlight' && focusedHouse
+          ? `${getGovernorateById(focusedHouse.governorateId).name} · حي ${getNeighborhoodById(focusedHouse.governorateId, focusedHouse.neighborhoodId).name}`
+          : `${activeGov.landmarkName} · سوريتنا 3D`;
+
+    try {
+      setRecordingPct(0);
+      const rec = startAutomated916ReelRecording(
+        canvas,
+        {
+          preset: reelPreset,
+          headline,
+          subline,
+          officialHandle: siteConfig.officialInstagram,
+          durationSec: 12,
+        },
+        (pct) => setRecordingPct(pct),
+      );
+      activeRecordingRef.current = rec;
+      const blob = await rec.finished;
+      triggerBlobDownload(blob, `syria3d-reel-${reelPreset}-${Date.now()}.webm`);
+      soundEngine.playSuccessChime();
+      showToast('تم تسجيل وتنزيل فيديو الريل 9:16 بنجاح! 🎬');
+    } catch (err) {
+      console.error(err);
+      showToast('تعذّر تسجيل الفيديو في هذا المتصفح.');
+    } finally {
+      activeRecordingRef.current = null;
+      setRecordingPct(null);
+    }
+  }, [
+    recordingPct,
+    reelPreset,
+    houses,
+    focusEntityId,
+    topHousesList,
+    leadingGovRow,
+    activeGov,
+    activeNeighborhoodLabel,
+    totalHousesCount,
+    battleRound.totalSoldiers,
+    siteConfig.officialInstagram,
+    showToast,
+  ]);
 
   const handleJoystickChange = useCallback((forward: number, right: number) => {
     walkJoystickRef.current.forward = forward;
@@ -791,8 +1083,13 @@ function MainApp() {
     }
   };
 
+  const toggleDayNight = () => {
+    soundEngine.playUiClick();
+    setTimeOfDay((t) => (t === 'night' ? 'day' : 'night'));
+  };
+
   const showJoystick =
-    !reelsMode && (sceneMode === 'interior' || (sceneMode === 'neighborhood' && walkMode));
+    !isFilmingActive && (sceneMode === 'interior' || (sceneMode === 'neighborhood' && walkMode));
 
   if (isAdminRoute) {
     return (
@@ -800,14 +1097,14 @@ function MainApp() {
         <Suspense
           fallback={
             <div className="flex h-full items-center justify-center text-sm font-bold text-amber-300">
-              جارٍ تحميل لوحة التحكم...
+              عم نفتح لوحة التحكم...
             </div>
           }
         >
           <AdminPortalPage
             user={user}
             siteConfig={siteConfig}
-            houses={houses}
+            houses={adminAllHouses}
             businesses={businesses}
             orders={orders}
             adStats={adStats}
@@ -837,9 +1134,11 @@ function MainApp() {
     );
   }
 
+  const cleanOfficialIg = siteConfig.officialInstagram.replace(/^@/, '').trim() || 'Syria3d.sy';
+
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden bg-[#0b1220] text-[#f5f2eb]" dir="rtl">
-      {/* Unobstructed Full-Viewport 3D Scene (Zero bottom bar everywhere) */}
+      {/* Unobstructed Full-Viewport 3D Scene (Full crisp graphics quality, zero Lite Mode downgrade) */}
       <Syria3DViewport
         sceneMode={sceneMode}
         activeGovId={activeGovId}
@@ -848,9 +1147,13 @@ function MainApp() {
         businesses={businesses}
         timeOfDay={timeOfDay}
         walkMode={walkMode}
-        avatarConfig={avatarConfig}
         leadingGovId={leadingGovId}
-        reelsMode={reelsMode && isFirebaseAdmin}
+        govHouseCounts={effectiveHousesByGov}
+        govBattleScores={battleRound.scores}
+        reelsMode={isFilmingActive}
+        reelPreset={reelPreset}
+        reelTriggerSeq={reelTriggerSeq}
+        canvasRefCallback={handleCanvasRef}
         interiorTarget={interiorTarget}
         focusEntityId={focusEntityId}
         resetCameraSignal={resetCameraSignal}
@@ -866,8 +1169,36 @@ function MainApp() {
         walkJoystickRef={walkJoystickRef}
       />
 
+      {/* CLI Auto-Shoot Clean Broadcast Overlay (?autoshoot=1 for scripts/record-reel.mjs) */}
+      {autoShoot.enabled && (
+        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col items-center justify-between px-6 py-10 text-center">
+          <div className="flex flex-col items-center gap-2">
+            <div className="rounded-full border border-amber-400/70 bg-[#0b1220]/85 px-5 py-1.5 text-sm font-extrabold text-amber-300 shadow-2xl">
+              سوريتنا 3D · @{cleanOfficialIg}
+            </div>
+            <h1 className="font-display text-2xl font-extrabold text-white drop-shadow-[0_4px_14px_rgba(0,0,0,0.9)]">
+              {reelPreset === 'battle-arena'
+                ? leadingGovRow
+                  ? `⚔️ معركة المحافظات · المتصدّرة ${leadingGovRow.name}`
+                  : '⚔️ معركة المحافظات السورية الحية'
+                : reelPreset === 'house-spotlight' && autoShoot.handle
+                  ? `🏠 بيت @${autoShoot.handle}`
+                  : `✨ جولة في ${activeGov.name} · حي ${activeNeighborhoodLabel}`}
+            </h1>
+            <p className="text-sm font-bold text-amber-200 drop-shadow">
+              {reelPreset === 'battle-arena'
+                ? `${totalHousesCount} بيت سوري · ${battleRound.totalSoldiers} جندي اليوم`
+                : `${activeGov.landmarkName} · ${activeGov.name}`}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-amber-400/55 bg-[#0b1220]/85 px-6 py-3 text-sm font-extrabold text-white shadow-2xl">
+            علّق باسم محافظتك على @{cleanOfficialIg} ليطلع بيتك!
+          </div>
+        </div>
+      )}
+
       {/* Live Interactive Mini-Map inside Neighborhood */}
-      {!reelsMode && sceneMode === 'neighborhood' && miniMapLayout && (
+      {!isFilmingActive && sceneMode === 'neighborhood' && miniMapLayout && (
         <Suspense fallback={null}>
           <NeighborhoodMiniMap
             layout={miniMapLayout}
@@ -878,10 +1209,9 @@ function MainApp() {
         </Suspense>
       )}
 
-      {/* Responsive Top Bar — Hidden completely on the 3D Syria Map landing screen and Reels mode */}
-      {!reelsMode && sceneMode !== 'map' && (
+      {/* Responsive Top Bar — Hidden on Syria Map landing screen and Filming mode */}
+      {!isFilmingActive && sceneMode !== 'map' && (
         <header className="pointer-events-auto absolute top-0 right-0 left-0 z-30 flex h-13 items-center justify-between gap-1.5 border-b border-white/10 bg-[#0e141d]/95 px-2.5 pt-[env(safe-area-inset-top)] sm:h-14 sm:gap-5 sm:px-6">
-          {/* Zone 1: Brand Wordmark / Back to Syria Map */}
           <button
             type="button"
             onClick={() => {
@@ -891,12 +1221,12 @@ function MainApp() {
               setSceneMode('map');
               setTopMenuOpen(false);
             }}
-            className="font-display max-w-[110px] truncate text-sm font-extrabold tracking-tight text-amber-400 whitespace-nowrap shrink-0 sm:max-w-none sm:text-lg"
+            className="font-display max-w-[115px] truncate text-sm font-extrabold tracking-tight text-amber-400 whitespace-nowrap shrink-0 sm:max-w-none sm:text-lg"
           >
             {siteConfig.siteTitle}
           </button>
 
-          {/* Zone 2: Nav Links (Desktop) */}
+          {/* Desktop Nav Links */}
           <nav className="hidden lg:flex items-center gap-5 text-sm font-medium text-slate-300">
             <button
               type="button"
@@ -921,7 +1251,7 @@ function MainApp() {
               className="flex items-center gap-1 text-amber-300 hover:text-amber-200 transition-colors whitespace-nowrap shrink-0"
             >
               <Swords className="h-3.5 w-3.5" />
-              <span>تحدي المحافظات</span>
+              <span>معركة المحافظات</span>
             </button>
             <button
               type="button"
@@ -933,19 +1263,7 @@ function MainApp() {
               className="flex items-center gap-1 hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               <Trophy className="h-3.5 w-3.5 text-amber-300" />
-              <span>المتصدرين</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playUiClick();
-                setShowShopModal(true);
-                setTopMenuOpen(false);
-              }}
-              className="flex items-center gap-1 hover:text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              <ShoppingBag className="h-3.5 w-3.5 text-emerald-300" />
-              <span>المتجر</span>
+              <span>دوّر ع بيتك</span>
             </button>
             <button
               type="button"
@@ -954,9 +1272,10 @@ function MainApp() {
                 setDirectoryState({ open: true, tab: 'businesses' });
                 setTopMenuOpen(false);
               }}
-              className="hover:text-white transition-colors whitespace-nowrap shrink-0"
+              className="flex items-center gap-1 hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
-              الدليل التجاري
+              <Store className="h-3.5 w-3.5 text-emerald-300" />
+              <span>محلات الحي</span>
             </button>
             {cachedHouse && (
               <>
@@ -990,7 +1309,7 @@ function MainApp() {
             )}
           </nav>
 
-          {/* Zone 3: Back to Map + Avatar + Controls + Sound + Search */}
+          {/* Controls Zone */}
           <div className="flex items-center gap-1 shrink-0 sm:gap-2">
             <button
               type="button"
@@ -1001,27 +1320,21 @@ function MainApp() {
                 setSceneMode('map');
                 setTopMenuOpen(false);
               }}
-              aria-label="العودة لخريطة سوريا"
-              className="flex min-h-[38px] items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25 hover:text-white whitespace-nowrap sm:px-2.5"
+              aria-label="رجوع لخريطة سوريا"
+              className="flex min-h-[38px] items-center gap-1 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25 hover:text-white whitespace-nowrap"
             >
               <ArrowRight className="h-3.5 w-3.5" />
-              <span className="hidden xs:inline sm:inline">خريطة سوريا</span>
-              <span className="xs:hidden sm:hidden">الخريطة</span>
+              <span>خريطة سوريا</span>
             </button>
 
             <button
               type="button"
-              onClick={() => {
-                soundEngine.playUiClick();
-                setShowAvatarModal(true);
-                setTopMenuOpen(false);
-              }}
-              aria-label="تخصيص شخصيتي"
-              title="تخصيص شخصيتي مجاناً"
-              className="flex min-h-[38px] items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 hover:text-white whitespace-nowrap sm:px-2.5"
+              onClick={toggleDayNight}
+              aria-label={timeOfDay === 'night' ? 'الوضع النهاري' : 'الوضع الليلي'}
+              title={timeOfDay === 'night' ? 'حوّل للنهار' : 'حوّل لليل'}
+              className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-white/15 bg-[#18212e] text-amber-300 hover:border-amber-400 hover:text-white"
             >
-              <UserRound className="h-3.5 w-3.5" />
-              <span>شكلي</span>
+              {timeOfDay === 'night' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
             <button
@@ -1057,8 +1370,8 @@ function MainApp() {
                 setLeaderboardState({ open: true, tab: 'residents' });
                 setTopMenuOpen(false);
               }}
-              aria-label="دوّر بيتك والمتصدرين"
-              title="دوّر بيتك والمتصدرين"
+              aria-label="دوّر ع بيتك"
+              title="دوّر ع بيتك"
               className="flex h-[38px] w-[38px] items-center justify-center rounded-lg border border-white/15 bg-[#18212e] text-slate-200 hover:text-white"
             >
               <Search className="h-4 w-4" />
@@ -1068,10 +1381,9 @@ function MainApp() {
       )}
 
       {/* Top Dropdown Controls Drawer (Only inside neighborhood/interior) */}
-      {!reelsMode && sceneMode !== 'map' && topMenuOpen && (
+      {!isFilmingActive && sceneMode !== 'map' && topMenuOpen && (
         <div className="custom-scroll pointer-events-auto absolute top-14 right-2 left-2 z-30 max-h-[calc(100dvh-4.5rem)] overflow-y-auto rounded-2xl border border-white/15 bg-[#0e141d]/95 p-3 shadow-2xl sm:top-16 sm:right-auto sm:left-6 sm:w-[400px] sm:p-4">
           <div className="space-y-3">
-            {/* Quick Phase 1 Shortcuts */}
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -1083,19 +1395,7 @@ function MainApp() {
                 className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25"
               >
                 <Swords className="h-3.5 w-3.5" />
-                <span>تحدي المحافظات</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playUiClick();
-                  setShowShopModal(true);
-                  setTopMenuOpen(false);
-                }}
-                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
-              >
-                <ShoppingBag className="h-3.5 w-3.5" />
-                <span>متجر التطويرات</span>
+                <span>معركة المحافظات</span>
               </button>
               <button
                 type="button"
@@ -1106,8 +1406,8 @@ function MainApp() {
                 }}
                 className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#18212e] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-400"
               >
-                <Trophy className="h-3.5 w-3.5 text-amber-300" />
-                <span>دوّر بيتك / المتصدرين</span>
+                <Search className="h-3.5 w-3.5 text-amber-300" />
+                <span>دوّر ع بيتك</span>
               </button>
               <button
                 type="button"
@@ -1118,8 +1418,20 @@ function MainApp() {
                 }}
                 className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#18212e] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-400"
               >
-                <Search className="h-3.5 w-3.5 text-amber-300" />
-                <span>الدليل التجاري</span>
+                <Store className="h-3.5 w-3.5 text-emerald-300" />
+                <span>محلات الحي</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playUiClick();
+                  setLeaderboardState({ open: true, tab: 'howto' });
+                  setTopMenuOpen(false);
+                }}
+                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#18212e] px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-400"
+              >
+                <HelpCircle className="h-3.5 w-3.5 text-sky-300" />
+                <span>كيف يطلع بيتي؟</span>
               </button>
             </div>
 
@@ -1127,7 +1439,7 @@ function MainApp() {
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-400">المحافظة</label>
                 <select
-                  aria-label="اختر المحافظة"
+                  aria-label="اختار المحافظة"
                   value={activeGovId}
                   onChange={(e) => handleSelectGovernorate(e.target.value as GovernorateId)}
                   className="min-h-[38px] w-full rounded-lg border border-white/15 bg-[#18212e] px-2.5 py-1.5 text-xs font-semibold text-white focus:border-amber-400 focus:outline-none"
@@ -1143,19 +1455,17 @@ function MainApp() {
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-400">الحي والمعلم</label>
                 <select
-                  aria-label="اختر الحي"
+                  aria-label="اختار الحي"
                   value={activeNeighborhoodId}
                   onChange={(e) => handleSelectNeighborhood(activeGovId, e.target.value)}
                   className="min-h-[38px] w-full rounded-lg border border-white/15 bg-[#18212e] px-2.5 py-1.5 text-xs font-semibold text-white focus:border-amber-400 focus:outline-none"
                 >
                   {activeGov.neighborhoods.map((n) => {
-                    const hoodHouseCount = houses.filter(
-                      (h) => h.governorateId === activeGovId && h.neighborhoodId === n.id,
-                    ).length;
+                    const hoodHouseCount = mapStats.housesByHood[n.id] || 0;
                     return (
                       <option key={n.id} value={n.id}>
                         حي {siteConfig.neighborhoodNames[n.id] || n.name}
-                        {hoodHouseCount >= 10 ? ` (${hoodHouseCount} بيت)` : ''}
+                        {hoodHouseCount > 0 ? ` (${hoodHouseCount} بيت)` : ''}
                       </option>
                     );
                   })}
@@ -1164,7 +1474,7 @@ function MainApp() {
             </div>
 
             <div>
-              <div className="mb-1 text-[11px] font-semibold text-slate-400">وضع العرض</div>
+              <div className="mb-1 text-[11px] font-semibold text-slate-400">طريقة التجوّل</div>
               <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#18212e] p-1">
                 <button
                   type="button"
@@ -1197,7 +1507,7 @@ function MainApp() {
                   }`}
                 >
                   <Footprints className="h-3.5 w-3.5" />
-                  تجول
+                  مشي
                 </button>
 
                 <button
@@ -1229,7 +1539,6 @@ function MainApp() {
                     soundEngine.playUiClick();
                     setTimeOfDay('day');
                   }}
-                  aria-label="نهار"
                   className={`flex min-h-[32px] items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold ${
                     timeOfDay === 'day' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
                   }`}
@@ -1243,7 +1552,6 @@ function MainApp() {
                     soundEngine.playUiClick();
                     setTimeOfDay('sunset');
                   }}
-                  aria-label="غروب"
                   className={`flex min-h-[32px] items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold ${
                     timeOfDay === 'sunset' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
                   }`}
@@ -1257,7 +1565,6 @@ function MainApp() {
                     soundEngine.playUiClick();
                     setTimeOfDay('night');
                   }}
-                  aria-label="ليل"
                   className={`flex min-h-[32px] items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold ${
                     timeOfDay === 'night' ? 'bg-amber-500 text-slate-950' : 'text-slate-300 hover:text-white'
                   }`}
@@ -1271,13 +1578,14 @@ function MainApp() {
                 type="button"
                 onClick={() => {
                   soundEngine.playUiClick();
+                  setPrefillHandle('');
                   setShowHouseForm(true);
                   setTopMenuOpen(false);
                 }}
                 className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-300 hover:bg-amber-500/25 whitespace-nowrap"
               >
                 <Home className="h-3.5 w-3.5" />
-                {cachedHouse ? 'بناء بيت إضافي' : 'بناء بيتي'}
+                {cachedHouse ? 'ابني بيت تاني' : 'ابني بيتي'}
               </button>
             </div>
 
@@ -1292,7 +1600,7 @@ function MainApp() {
                 className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#18212e] px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-amber-400 hover:text-white"
               >
                 <RotateCcw className="h-3.5 w-3.5 text-amber-300" />
-                توسيط زاوية الكاميرا
+                رجّع الكاميرا
               </button>
 
               {cachedHouse && (
@@ -1306,7 +1614,7 @@ function MainApp() {
                     className="flex min-h-[38px] items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
                   >
                     <Home className="h-3.5 w-3.5" />
-                    الذهاب إلى بيتي
+                    روح ع بيتي
                   </button>
                   <button
                     type="button"
@@ -1332,10 +1640,10 @@ function MainApp() {
         </div>
       )}
 
-      {/* Syria Map Landing Screen: Interactive Phase 1 HUD (Battle, Search, Leaderboard, Shop, Guide) */}
-      {!reelsMode && sceneMode === 'map' && (
+      {/* Syria 3D Map Landing Screen HUD (100% Syrian Dialect, Zero Paid Shop, Zero Public Admin) */}
+      {!isFilmingActive && sceneMode === 'map' && (
         <div className="pointer-events-none absolute top-[max(0.7rem,env(safe-area-inset-top))] right-2.5 left-2.5 z-20 flex flex-col items-center gap-1.5 sm:right-6 sm:left-6 sm:gap-2">
-          {/* Primary Row: Governorates Daily Battle Pill + Live House Counter */}
+          {/* Primary Row: Live Governorates Battle Pill + Live House Counter */}
           <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
             <button
               type="button"
@@ -1343,17 +1651,17 @@ function MainApp() {
                 soundEngine.playUiClick();
                 setShowBattleModal(true);
               }}
-              className="flex min-h-[38px] items-center gap-2 rounded-full border border-amber-400/60 bg-[#0e141d]/95 px-3.5 py-1.5 text-xs font-extrabold text-amber-200 shadow-2xl transition-colors hover:border-amber-300 hover:bg-[#18212e]"
+              className="flex min-h-[38px] items-center gap-2 rounded-full border border-amber-400/65 bg-[#0e141d]/95 px-3.5 py-1.5 text-xs font-extrabold text-amber-200 shadow-2xl transition-colors hover:border-amber-300 hover:bg-[#18212e]"
             >
               {leadingGovRow ? (
                 <>
                   <Crown className="h-4 w-4 shrink-0 text-amber-400" />
-                  <span>المتصدرة: {leadingGovRow.name}</span>
+                  <span>المتصدّرة: {leadingGovRow.name}</span>
                 </>
               ) : (
                 <>
                   <Swords className="h-4 w-4 shrink-0 text-amber-400" />
-                  <span>تحدي المحافظات اليومي</span>
+                  <span>معركة المحافظات الحية</span>
                 </>
               )}
               <span
@@ -1373,7 +1681,7 @@ function MainApp() {
               className="flex min-h-[38px] items-center gap-1.5 rounded-full border border-emerald-400/45 bg-[#0e141d]/95 px-3 py-1.5 text-xs font-bold text-emerald-300 shadow-xl hover:border-emerald-300 hover:bg-[#18212e] tabular-nums"
             >
               <Home className="h-3.5 w-3.5 shrink-0" />
-              <span>{houses.length.toLocaleString('en-US')} بيت</span>
+              <span>{totalHousesCount.toLocaleString('en-US')} بيت</span>
             </button>
           </div>
 
@@ -1385,10 +1693,10 @@ function MainApp() {
                 soundEngine.playUiClick();
                 setLeaderboardState({ open: true, tab: 'residents' });
               }}
-              className="flex min-h-[34px] items-center gap-1 rounded-xl border border-white/15 bg-[#0e141d]/90 px-2.5 py-1 text-[11px] font-bold text-slate-100 shadow-lg hover:border-amber-400/60 hover:bg-[#18212e] sm:px-3 sm:text-xs"
+              className="flex min-h-[34px] items-center gap-1 rounded-xl border border-amber-400/45 bg-[#0e141d]/92 px-3 py-1 text-[11px] font-extrabold text-amber-200 shadow-lg hover:border-amber-300 hover:bg-[#18212e] sm:text-xs"
             >
               <Search className="h-3.5 w-3.5 text-amber-300" />
-              <span>دوّر بيتك</span>
+              <span>دوّر ع بيتك</span>
             </button>
 
             <button
@@ -1407,18 +1715,6 @@ function MainApp() {
               type="button"
               onClick={() => {
                 soundEngine.playUiClick();
-                setShowShopModal(true);
-              }}
-              className="flex min-h-[34px] items-center gap-1 rounded-xl border border-emerald-400/35 bg-[#0e141d]/90 px-2.5 py-1 text-[11px] font-bold text-emerald-200 shadow-lg hover:border-emerald-400 hover:bg-[#18212e] sm:px-3 sm:text-xs"
-            >
-              <ShoppingBag className="h-3.5 w-3.5 text-emerald-300" />
-              <span>المتجر</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                soundEngine.playUiClick();
                 setLeaderboardState({ open: true, tab: 'howto' });
               }}
               className="flex min-h-[34px] items-center gap-1 rounded-xl border border-white/15 bg-[#0e141d]/90 px-2.5 py-1 text-[11px] font-bold text-slate-100 shadow-lg hover:border-amber-400/60 hover:bg-[#18212e] sm:px-3 sm:text-xs"
@@ -1429,48 +1725,68 @@ function MainApp() {
 
             <button
               type="button"
+              onClick={toggleDayNight}
+              aria-label={timeOfDay === 'night' ? 'الوضع النهاري' : 'الوضع الليلي'}
+              className="flex min-h-[34px] items-center gap-1 rounded-xl border border-white/15 bg-[#0e141d]/90 px-2.5 py-1 text-[11px] font-bold text-amber-200 shadow-lg hover:border-amber-400/60 hover:bg-[#18212e] sm:px-3 sm:text-xs"
+            >
+              {timeOfDay === 'night' ? (
+                <>
+                  <Sun className="h-3.5 w-3.5 text-amber-300" />
+                  <span>نهار</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5 text-sky-300" />
+                  <span>ليل</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 soundEngine.playUiClick();
                 setDirectoryState({ open: true, tab: 'all' });
               }}
-              aria-label="دليل سريع نصي"
-              title="تصفح المحافظات والمحلات والبيوت"
+              aria-label="المحلات والأحياء"
               className="flex min-h-[34px] items-center gap-1 rounded-xl border border-white/15 bg-[#0e141d]/90 px-2.5 py-1 text-[11px] font-semibold text-slate-300 shadow-lg hover:border-amber-400/50 hover:bg-[#18212e] hover:text-white sm:px-3 sm:text-xs"
             >
-              <MapIcon className="h-3.5 w-3.5 text-amber-300" />
-              <span>الدليل</span>
+              <Store className="h-3.5 w-3.5 text-emerald-300" />
+              <span>المحلات والأحياء</span>
             </button>
           </div>
 
-          <div className="max-w-full truncate px-2 text-center text-[11px] font-semibold text-white/90 drop-shadow sm:text-xs">
+          <div className="max-w-full truncate px-2 text-center text-[11px] font-semibold text-white/95 drop-shadow sm:text-xs">
             {cachedHouse
-              ? `اختر محافظتك · بيتك (${cachedHouse.instagramHandle}) محفوظ في ${getGovernorateById(cachedHouse.governorateId).name}`
-              : `${siteConfig.mapBannerText} · اختر محافظتك على الخريطة للبدء`}
+              ? `أهلاً برجعتك! بيتك (${cachedHouse.instagramHandle}) محفوظ بمحافظة ${getGovernorateById(cachedHouse.governorateId).name}`
+              : `${siteConfig.mapBannerText} · وين ما كنت بسوريا أو بالغربة`}
           </div>
         </div>
       )}
 
       {/* Offline Status Pill */}
-      {!reelsMode && isOffline && (
+      {!isFilmingActive && isOffline && (
         <div
           role="status"
           aria-live="polite"
           className="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-40 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-amber-400/40 bg-[#121923]/95 px-3.5 py-1.5 text-[11px] font-bold text-amber-300 shadow-xl"
         >
           <WifiOff className="h-3.5 w-3.5 shrink-0" />
-          <span>بدون إنترنت · تتصفح النسخة المحفوظة</span>
+          <span>النت مقطوع · عم تتصفح النسخة المحفوظة</span>
         </div>
       )}
 
       {/* Quiet Context Header Strip (Neighborhood & Interior only) */}
-      {!reelsMode && sceneMode !== 'map' && (
+      {!isFilmingActive && sceneMode !== 'map' && (
         <div className="pointer-events-none absolute top-14 right-3 left-3 z-10 flex flex-col gap-1 pt-1.5 sm:top-16 sm:right-6 sm:left-6">
           <div className="truncate text-[11px] font-semibold text-white drop-shadow sm:text-xs">
             {sceneMode === 'neighborhood' && (() => {
-              const count = houses.filter((h) => h.governorateId === activeGovId && h.neighborhoodId === activeNeighborhoodId).length;
-              return `${activeGov.name} · حي ${activeNeighborhoodLabel} (${count > 0 ? `${count} بيت` : 'جاهز للبيوت الأولى'}) · اسحب للنظر وبناء بيتك`;
+              const count = houses.filter(
+                (h) => h.governorateId === activeGovId && h.neighborhoodId === activeNeighborhoodId,
+              ).length;
+              return `${activeGov.name} · حي ${activeNeighborhoodLabel} (${count > 0 ? `${count} بيت بهالحي` : 'جاهز للبيوت الأولى'}) · اسحب لتتلفت حولك`;
             })()}
-            {sceneMode === 'interior' && `داخل المبنى · اسحب للنظر حول الغرفة وتحرّك بالجويستيك أو WASD`}
+            {sceneMode === 'interior' && `جوا البيت · اسحب لتتلفت وتحرّك بالجويستيك أو WASD`}
           </div>
           {siteConfig.announcementText && (
             <div className="truncate text-[11px] font-semibold text-amber-300 drop-shadow">
@@ -1481,7 +1797,7 @@ function MainApp() {
       )}
 
       {/* Quick Camera & Mode Controls (Bottom-Left) */}
-      {!reelsMode && (
+      {!isFilmingActive && (
         <div className="pointer-events-auto fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-[max(0.85rem,env(safe-area-inset-left))] z-20 flex flex-col items-start gap-2 sm:bottom-6 sm:left-6">
           {sceneMode === 'neighborhood' && (
             <button
@@ -1490,11 +1806,11 @@ function MainApp() {
                 soundEngine.playUiClick();
                 setWalkMode((w) => !w);
               }}
-              aria-label={walkMode ? 'التبديل إلى وضع التحليق' : 'التبديل إلى وضع التجول'}
+              aria-label={walkMode ? 'تحليق حر' : 'مشي بالحي'}
               className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/50 bg-[#0e141d]/95 px-3 py-1.5 text-xs font-bold text-amber-300 shadow-xl hover:border-amber-400 hover:bg-[#18212e] hover:text-white"
             >
               {walkMode ? <Eye className="h-4 w-4 shrink-0" /> : <Footprints className="h-4 w-4 shrink-0" />}
-              <span>{walkMode ? 'تحليق حر' : 'تجول مشياً'}</span>
+              <span>{walkMode ? 'تحليق حر' : 'مشي بالحي'}</span>
             </button>
           )}
 
@@ -1560,7 +1876,7 @@ function MainApp() {
               className="flex min-h-[42px] max-w-[230px] items-center gap-1.5 truncate rounded-xl border border-amber-400/60 bg-[#0e141d]/95 px-3 py-2 text-xs font-bold text-amber-300 shadow-xl hover:bg-[#1a2330] sm:max-w-[260px]"
             >
               <DoorOpen className="h-4 w-4 shrink-0" />
-              <span className="truncate">عرض ودخول: {nearbyEntity.label}</span>
+              <span className="truncate">فوت ع: {nearbyEntity.label}</span>
             </button>
           )}
 
@@ -1571,7 +1887,7 @@ function MainApp() {
               className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-amber-300/40 bg-[#0e141d]/95 px-3.5 py-2 text-xs font-bold text-amber-300 shadow-lg hover:bg-[#1a2330]"
             >
               <DoorClosed className="h-4 w-4" />
-              خروج للحي
+              اطلع ع الحارة
             </button>
           )}
 
@@ -1595,14 +1911,14 @@ function MainApp() {
         </div>
       )}
 
-      {/* Admin-Only Cinematic Reels Recording Studio */}
-      {reelsMode && isFirebaseAdmin && (
+      {/* Admin-Only Programmatic 9:16 Reels Director & Auto-Recorder Studio */}
+      {!autoShoot.enabled && reelsMode && isFirebaseAdmin && (
         <>
           {reelsFrameGuide && (
             <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center p-2">
-              <div className="relative aspect-[9/16] h-[94dvh] max-w-[94vw] rounded-2xl border-2 border-dashed border-amber-400/70 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]">
-                <div className="absolute top-3 left-1/2 -translate-x-1/2 rounded-full bg-black/55 px-3 py-1 text-[11px] font-bold text-amber-300">
-                  9:16 Reels Frame · @{siteConfig.officialInstagram.replace(/^@/, '') || 'Syria3d.sy'}
+              <div className="relative aspect-[9/16] h-[94dvh] max-w-[94vw] rounded-2xl border-2 border-dashed border-amber-400/70 shadow-[0_0_0_9999px_rgba(0,0,0,0.38)]">
+                <div className="absolute top-3 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/65 px-3 py-1 text-[11px] font-bold text-amber-300">
+                  9:16 Auto-Reel · @{cleanOfficialIg}
                 </div>
               </div>
             </div>
@@ -1612,78 +1928,116 @@ function MainApp() {
             <button
               type="button"
               onClick={() => setReelsControlsHidden(false)}
-              className="pointer-events-auto fixed top-3 right-3 z-40 flex items-center gap-1.5 rounded-full border border-white/15 bg-black/40 px-3 py-1.5 text-[11px] font-semibold text-white/70 opacity-40 transition-opacity hover:opacity-100"
+              className="pointer-events-auto fixed top-3 right-3 z-40 flex items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 py-1.5 text-[11px] font-semibold text-white/75 opacity-45 transition-opacity hover:opacity-100"
             >
               <Clapperboard className="h-3.5 w-3.5" />
               <span>إظهار أدوات التصوير (Esc)</span>
             </button>
           ) : (
-            <div className="pointer-events-auto fixed bottom-4 left-1/2 z-40 flex w-[94vw] max-w-3xl -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-fuchsia-400/45 bg-[#0e141d]/95 p-2.5 text-xs shadow-2xl">
+            <div className="pointer-events-auto fixed bottom-4 left-1/2 z-40 flex w-[95vw] max-w-4xl -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-fuchsia-400/45 bg-[#0e141d]/95 p-2.5 text-xs shadow-2xl">
               <span className="flex items-center gap-1 rounded-lg bg-fuchsia-500/20 px-2.5 py-1 font-bold text-fuchsia-200">
                 <Clapperboard className="h-3.5 w-3.5" />
-                استوديو الريلز
+                استوديو الريلز 9:16
               </span>
 
+              {/* Preset 1: Battle Arena Map Dive */}
               <button
                 type="button"
                 onClick={() => {
+                  setReelPreset('battle-arena');
                   setInteriorTarget(null);
                   setFocusEntityId(null);
                   setWalkMode(false);
                   setSceneMode('map');
+                  setReelTriggerSeq((n) => n + 1);
                 }}
                 className={`rounded-lg px-2.5 py-1.5 font-semibold ${
-                  sceneMode === 'map'
+                  reelPreset === 'battle-arena' && sceneMode === 'map'
                     ? 'bg-amber-500 text-slate-950'
                     : 'border border-white/15 bg-[#18212e] text-slate-200'
                 }`}
               >
-                خريطة سوريا
+                ⚔️ ريل المعركة
               </button>
 
+              {/* Preset 2: House Spotlight */}
+              {topHousesList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetHouse = topHousesList[0];
+                    setReelPreset('house-spotlight');
+                    setActiveGovId(targetHouse.governorateId);
+                    setActiveNeighborhoodId(targetHouse.neighborhoodId);
+                    setInteriorTarget(null);
+                    setFocusEntityId(targetHouse.id);
+                    setWalkMode(false);
+                    setSceneMode('neighborhood');
+                    setReelTriggerSeq((n) => n + 1);
+                  }}
+                  className={`rounded-lg px-2.5 py-1.5 font-semibold ${
+                    reelPreset === 'house-spotlight' && sceneMode === 'neighborhood'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
+                  }`}
+                >
+                  🏠 ريل بيت ({topHousesList[0].instagramHandle})
+                </button>
+              )}
+
+              {/* Preset 3: Leading Governorate Tour */}
               <button
                 type="button"
                 onClick={() => {
                   const targetGov = leadingGovId || activeGovId;
                   const gov = getGovernorateById(targetGov);
+                  setReelPreset('neighborhood-tour');
                   setActiveGovId(targetGov);
                   setActiveNeighborhoodId(gov.neighborhoods[0].id);
                   setInteriorTarget(null);
                   setFocusEntityId(null);
                   setWalkMode(false);
                   setSceneMode('neighborhood');
+                  setReelTriggerSeq((n) => n + 1);
                 }}
-                className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1.5 font-semibold text-amber-200 hover:bg-amber-500/25"
+                className={`rounded-lg px-2.5 py-1.5 font-semibold ${
+                  reelPreset === 'neighborhood-tour' && sceneMode === 'neighborhood'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'border border-amber-400/40 bg-amber-500/15 text-amber-200'
+                }`}
               >
-                المحافظة المتصدرة
+                ✨ جولة المحافظة المتصدّرة
               </button>
 
-              {houses.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const latest = houses[0];
-                    setActiveGovId(latest.governorateId);
-                    setActiveNeighborhoodId(latest.neighborhoodId);
-                    setInteriorTarget(null);
-                    setFocusEntityId(latest.id);
-                    setWalkMode(false);
-                    setSceneMode('neighborhood');
-                  }}
-                  className="rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1.5 font-semibold text-emerald-200 hover:bg-emerald-500/25"
-                >
-                  آخر بيت ({houses[0].instagramHandle})
-                </button>
-              )}
+              {/* 1-Click Automated 9:16 Video Recorder */}
+              <button
+                type="button"
+                onClick={() => void handleStartAutoRecordReel()}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-extrabold shadow-lg ${
+                  recordingPct !== null
+                    ? 'bg-rose-600 text-white animate-pulse'
+                    : 'bg-gradient-to-r from-rose-500 to-fuchsia-600 text-white hover:opacity-95'
+                }`}
+              >
+                {recordingPct !== null ? (
+                  <>
+                    <Square className="h-3.5 w-3.5" />
+                    <span>إيقاف ({recordingPct}%)</span>
+                  </>
+                ) : (
+                  <>
+                    <CircleDot className="h-3.5 w-3.5" />
+                    <span>سجّل ونزّل ريل 9:16 (12ث)</span>
+                  </>
+                )}
+              </button>
 
               <button
                 type="button"
-                onClick={() =>
-                  setTimeOfDay((t) => (t === 'day' ? 'sunset' : t === 'sunset' ? 'night' : 'day'))
-                }
+                onClick={toggleDayNight}
                 className="rounded-lg border border-white/15 bg-[#18212e] px-2.5 py-1.5 font-semibold text-slate-200 hover:border-amber-400"
               >
-                الإضاءة: {timeOfDay === 'day' ? 'نهار' : timeOfDay === 'sunset' ? 'غروب' : 'ليل'}
+                {timeOfDay === 'night' ? '🌙 ليل' : '☀️ نهار'}
               </button>
 
               <button
@@ -1705,13 +2059,13 @@ function MainApp() {
                 className="flex items-center gap-1 rounded-lg border border-white/15 bg-[#18212e] px-2.5 py-1.5 font-semibold text-slate-200 hover:text-white"
               >
                 <EyeOff className="h-3.5 w-3.5" />
-                <span>إخفاء الشريط</span>
+                <span>إخفاء</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleExitReelsToAdmin}
-                className="flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 font-bold text-white hover:bg-rose-500"
+                className="flex items-center gap-1 rounded-lg bg-slate-700 px-3 py-1.5 font-bold text-white hover:bg-slate-600"
               >
                 <X className="h-3.5 w-3.5" />
                 <span>رجوع للأدمن</span>
@@ -1722,31 +2076,23 @@ function MainApp() {
       )}
 
       {/* Toast Notification */}
-      {!reelsMode && toastMsg && (
+      {!autoShoot.enabled && toastMsg && (
         <div className="pointer-events-none fixed top-16 left-1/2 z-50 w-[90vw] max-w-md -translate-x-1/2 rounded-xl border border-amber-400/40 bg-[#121923] px-4 py-2.5 text-center text-xs font-semibold text-amber-300 shadow-2xl sm:top-20 sm:text-sm">
           {toastMsg}
         </div>
       )}
 
-      {/* Lazy-Loaded Modals (Chunks fetched only when opened) */}
+      {/* Lazy-Loaded Modals */}
       <Suspense fallback={null}>
         {showHouseForm && (
           <OnboardingModal
             isOpen={showHouseForm}
             initialGovId={activeGovId}
             initialNeighborhoodId={activeNeighborhoodId}
+            initialHandle={prefillHandle}
             officialInstagram={siteConfig.officialInstagram}
             onClose={() => setShowHouseForm(false)}
             onSubmitHouse={handleBuildFollowerHouse}
-          />
-        )}
-
-        {showAvatarModal && (
-          <AvatarCustomizerModal
-            isOpen={showAvatarModal}
-            config={avatarConfig}
-            onChange={handleAvatarChange}
-            onClose={() => setShowAvatarModal(false)}
           />
         )}
 
@@ -1755,10 +2101,11 @@ function MainApp() {
             isOpen={showBattleModal}
             roundId={battleRoundId}
             standings={battleStandings}
-            userVotedGovId={battleSummary.userVotedGovId}
+            recentDrops={battleRound.recentDrops}
+            totalSoldiers={battleRound.totalSoldiers}
+            defaultActorName={cachedHouse?.instagramHandle}
             officialInstagram={siteConfig.officialInstagram}
-            houses={houses}
-            onVoteGovernorate={handleVoteGovernorate}
+            onDropSoldier={handleDropSoldier}
             onEnterGovernorate={(govId) => {
               setShowBattleModal(false);
               handleSelectGovernorate(govId);
@@ -1771,7 +2118,8 @@ function MainApp() {
           <LeaderboardModal
             isOpen={leaderboardState.open}
             initialTab={leaderboardState.tab}
-            houses={houses}
+            topHouses={topHousesList}
+            totalHousesCount={totalHousesCount}
             battleStandings={battleStandings}
             officialInstagram={siteConfig.officialInstagram}
             onFlyToHouse={handleFlyToHouse}
@@ -1779,23 +2127,13 @@ function MainApp() {
               setLeaderboardState((s) => ({ ...s, open: false }));
               handleSelectGovernorate(govId);
             }}
-            onOpenBuildHouse={() => {
+            onAutoClaimHouse={handleAutoClaimHouse}
+            onOpenBuildHouse={(handle) => {
               setLeaderboardState((s) => ({ ...s, open: false }));
+              setPrefillHandle(handle || '');
               setShowHouseForm(true);
             }}
             onClose={() => setLeaderboardState((s) => ({ ...s, open: false }))}
-          />
-        )}
-
-        {showShopModal && (
-          <ShopModal
-            isOpen={showShopModal}
-            activeGovId={activeGovId}
-            userHandle={cachedHouse?.instagramHandle ?? null}
-            adContactWhatsapp={siteConfig.adContactWhatsapp}
-            adPackagePriceUsd={siteConfig.adPackagePriceUsd}
-            officialInstagram={siteConfig.officialInstagram}
-            onClose={() => setShowShopModal(false)}
           />
         )}
 
@@ -1806,6 +2144,7 @@ function MainApp() {
             onClose={() => setSelectedEntity(null)}
             onEnterInterior={handleEnterInterior}
             onShareEntity={handleShareEntity}
+            onHouseProtected={handleHouseProtected}
             onTrackBusinessAction={(bizId, metric) => {
               void trackBusinessAdEvent(bizId, metric);
             }}
@@ -1819,7 +2158,7 @@ function MainApp() {
           <DirectoryModal
             isOpen={directoryState.open}
             initialTab={directoryState.tab}
-            houses={houses}
+            houses={topHousesList}
             businesses={businesses}
             adContactWhatsapp={siteConfig.adContactWhatsapp}
             adPackagePriceUsd={siteConfig.adPackagePriceUsd}

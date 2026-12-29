@@ -8,7 +8,7 @@ import {
   Hand,
   MessageCircle,
   Share2,
-  Sparkles,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,7 +18,6 @@ import {
   getGovernorateById,
   getNeighborhoodById,
   HOUSE_STYLE_LABELS,
-  VIP_UPGRADE_LABELS,
   type AdStatsRecord,
   type AdTrackMetric,
   type BusinessRecord,
@@ -26,7 +25,9 @@ import {
   type HouseRecord,
 } from '../data/syriaData';
 import {
+  getHouseClaimToken,
   isAdminUser,
+  protectHouseWithGoogle,
   subscribeHouseSalams,
   subscribeSingleAdStat,
   toggleHouseSalam,
@@ -43,6 +44,7 @@ interface EntityInspectorModalProps {
   onClose: () => void;
   onEnterInterior: (kind: 'house' | 'business', id: string) => void;
   onDeleteEntity: (kind: 'house' | 'business', id: string) => Promise<void>;
+  onHouseProtected?: (houseId: string, ownerUid: string) => void;
   onTrackBusinessAction?: (businessId: string, metric: AdTrackMetric) => void;
   onShareEntity?: (
     kind: 'house' | 'business',
@@ -59,6 +61,7 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
   onClose,
   onEnterInterior,
   onDeleteEntity,
+  onHouseProtected,
   onTrackBusinessAction,
   onShareEntity,
 }) => {
@@ -67,6 +70,8 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
   const [salamSummary, setSalamSummary] = useState<HouseSalamSummary>({ count: 0, hasSaidSalam: false });
   const [salamBusy, setSalamBusy] = useState(false);
   const [salamError, setSalamError] = useState<string | null>(null);
+  const [protectBusy, setProtectBusy] = useState(false);
+  const [protectMsg, setProtectMsg] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
   const selectedBizId = selected?.kind === 'business' ? selected.data.id : null;
@@ -75,6 +80,7 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
   useEffect(() => {
     setCopiedLink(false);
     setSalamError(null);
+    setProtectMsg(null);
   }, [selectedBizId, selectedHouseId]);
 
   useEffect(() => {
@@ -130,6 +136,26 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
 
   if (selected.kind === 'house') {
     const house = selected.data;
+    const isUnclaimedHouse =
+      house.ownerUid.startsWith('handle_') && Boolean(getHouseClaimToken(house.id));
+
+    const handleProtect = async () => {
+      if (protectBusy) return;
+      setProtectBusy(true);
+      setProtectMsg(null);
+      setSalamError(null);
+      try {
+        const res = await protectHouseWithGoogle(house.id);
+        soundEngine.playSuccessChime();
+        setProtectMsg('تم قفل وحماية البيت بحساب Google بنجاح! 🔐');
+        onHouseProtected?.(house.id, res.ownerUid);
+      } catch (err) {
+        setSalamError(err instanceof Error ? err.message : 'تعذّر قفل حماية البيت هلق.');
+      } finally {
+        setProtectBusy(false);
+      }
+    };
+
     const handleToggleSalam = async () => {
       if (salamBusy) return;
       setSalamBusy(true);
@@ -145,7 +171,7 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
         setSalamError(
           err instanceof Error && !err.message.startsWith('{')
             ? err.message
-            : 'تعذر إرسال السلام حالياً. سجّل الدخول بحساب Google ثم حاول مجدداً.',
+            : 'لتسلّم ع الجار، سجّل دخول سريع بحساب Google وجرّب مرة تانية.',
         );
       } finally {
         setSalamBusy(false);
@@ -165,7 +191,7 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
           </button>
 
           <div className="text-xs font-medium text-amber-400">
-            بيت متابع · {gov.name} · حي {hood.name}
+            بيت جارنا · {gov.name} · حي {hood.name}
           </div>
           <h3 className="mt-1 font-display text-2xl font-bold text-white" dir="ltr">
             {house.instagramHandle}
@@ -173,20 +199,6 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
           <p className="mt-1 text-xs text-slate-400">
             {HOUSE_STYLE_LABELS[house.style]} · {house.floors} {house.floors === 1 ? 'طابق' : 'طوابق'}
           </p>
-
-          {house.vipUpgrades && house.vipUpgrades.length > 0 && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-              {house.vipUpgrades.map((up) => (
-                <span
-                  key={up}
-                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-300"
-                >
-                  <Sparkles className="h-3 w-3" />
-                  <span>{VIP_UPGRADE_LABELS[up]}</span>
-                </span>
-              ))}
-            </div>
-          )}
 
           {house.welcomeNote && (
             <div className="mt-4 rounded-xl border border-white/10 bg-[#1a2330] p-3.5 text-sm leading-relaxed text-slate-200">
@@ -207,7 +219,7 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
               }`}
             >
               <Hand className="h-4 w-4 shrink-0" />
-              <span>{salamSummary.hasSaidSalam ? 'تم السلام' : 'سلّم على الجار'}</span>
+              <span>{salamSummary.hasSaidSalam ? 'سلّمت عليه' : 'سلّم ع الجار'}</span>
               <span className="rounded-md bg-black/30 px-1.5 py-0.5 text-[11px] tabular-nums">
                 {salamSummary.count}
               </span>
@@ -219,9 +231,15 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
               className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-[#1a2330] px-3 py-2 text-xs font-semibold text-white hover:border-amber-400/50 transition-colors"
             >
               {copiedLink ? <Check className="h-4 w-4 text-emerald-400" /> : <Share2 className="h-4 w-4 text-amber-300" />}
-              <span>{copiedLink ? 'تم نسخ الرابط!' : 'شارك رابط البيت'}</span>
+              <span>{copiedLink ? 'انتسخ الرابط!' : 'شارك رابط البيت'}</span>
             </button>
           </div>
+
+          {protectMsg && (
+            <div className="mt-2 rounded-lg border border-emerald-500/40 bg-emerald-950/50 p-2 text-[11px] font-bold text-emerald-200">
+              {protectMsg}
+            </div>
+          )}
 
           {salamError && (
             <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-950/50 p-2 text-[11px] text-rose-200">
@@ -239,7 +257,7 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
               className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-3 text-sm font-bold text-slate-950 hover:bg-amber-400 transition-colors"
             >
               <DoorOpen className="h-4 w-4" />
-              ادخل البيت (تجول بالداخل 3D)
+              فوت ع البيت (تجول من جوا 3D)
             </button>
 
             <a
@@ -249,8 +267,20 @@ export const EntityInspectorModal: React.FC<EntityInspectorModalProps> = ({
               className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#1a2330] py-2.5 text-xs font-semibold text-white hover:border-amber-400/50 transition-colors"
             >
               <ExternalLink className="h-4 w-4" />
-              فتح حساب إنستغرام
+              افتح حساب إنستغرام
             </a>
+
+            {isUnclaimedHouse && (
+              <button
+                type="button"
+                disabled={protectBusy}
+                onClick={() => void handleProtect()}
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/10 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                <span>{protectBusy ? 'عم نقفل حماية البيت...' : 'هاد بيتك؟ احميه بحساب Google (اختياري)'}</span>
+              </button>
+            )}
           </div>
 
           {canDelete && (

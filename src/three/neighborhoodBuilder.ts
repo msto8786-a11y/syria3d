@@ -306,10 +306,8 @@ function buildHouseGroup(
 ): THREE.Group {
   const g = new THREE.Group();
 
-  // Unified residential architecture with user accent + optional VIP 3D upgrades
+  // Unified Syrian residential architecture (1-4 floors) with user accent color
   const unifiedAccentHex = house.accentColor || '#d9a04e';
-  const vipSet = new Set(house.vipUpgrades || []);
-  const hasGoldenGlow = vipSet.has('goldenGlow');
   const wallMat = new THREE.MeshStandardMaterial({
     color: 0xefe3ce,
     map: ablaqTex,
@@ -317,11 +315,9 @@ function buildHouseGroup(
     metalness: 0.04,
   });
   const accentMat = new THREE.MeshStandardMaterial({
-    color: hasGoldenGlow ? '#fbbf24' : unifiedAccentHex,
-    emissive: hasGoldenGlow ? '#b45309' : '#000000',
-    emissiveIntensity: hasGoldenGlow ? 0.35 : 0,
-    roughness: hasGoldenGlow ? 0.22 : 0.36,
-    metalness: hasGoldenGlow ? 0.78 : 0.28,
+    color: unifiedAccentHex,
+    roughness: 0.36,
+    metalness: 0.28,
   });
   const woodMat = new THREE.MeshStandardMaterial({
     color: 0x5c3a21,
@@ -334,11 +330,9 @@ function buildHouseGroup(
     metalness: 0.08,
   });
   const domeMat = new THREE.MeshStandardMaterial({
-    color: hasGoldenGlow ? 0xfbbf24 : 0xf4ead8,
-    emissive: hasGoldenGlow ? 0xd97706 : 0x000000,
-    emissiveIntensity: hasGoldenGlow ? 0.45 : 0,
-    roughness: hasGoldenGlow ? 0.2 : 0.8,
-    metalness: hasGoldenGlow ? 0.85 : 0.04,
+    color: 0xf4ead8,
+    roughness: 0.8,
+    metalness: 0.04,
   });
   disposables.push(wallMat, accentMat, woodMat, plinthMat, domeMat);
 
@@ -358,8 +352,8 @@ function buildHouseGroup(
   g.add(plinth);
   disposables.push(plinthGeom);
 
-  const floors = Math.max(1, Math.min(10, Math.round(house.floors || 2)));
-  const floorH = floors > 5 ? 2.15 : 2.55;
+  const floors = Math.max(1, Math.min(4, Math.round(house.floors || 2)));
+  const floorH = 2.6;
   const totalH = floors * floorH;
   const signBaseY = 0.35 + totalH + 1.3;
 
@@ -407,63 +401,10 @@ function buildHouseGroup(
     g.add(bal);
   }
 
-  // VIP Upgrade: Courtyard Pool & Fountain
-  if (vipSet.has('pool')) {
-    const rimMat = new THREE.MeshStandardMaterial({ color: 0xe6dcc8, roughness: 0.7 });
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x0ea5e9,
-      emissive: 0x0284c7,
-      emissiveIntensity: 0.25,
-      roughness: 0.18,
-      metalness: 0.25,
-    });
-    const rimGeom = new THREE.BoxGeometry(2.2, 0.22, 1.5);
-    const poolWaterGeom = new THREE.PlaneGeometry(1.9, 1.2);
-    const rim = new THREE.Mesh(rimGeom, rimMat);
-    rim.position.set(-2.1, 0.44, 3.65);
-    const pWater = new THREE.Mesh(poolWaterGeom, waterMat);
-    pWater.rotation.x = -Math.PI / 2;
-    pWater.position.set(-2.1, 0.56, 3.65);
-    g.add(rim, pWater);
-    disposables.push(rimMat, waterMat, rimGeom, poolWaterGeom);
-  }
-
-  // VIP Upgrade: Parked Luxury Car in Front
-  if (vipSet.has('vipCar')) {
-    const carBodyMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.25, metalness: 0.7 });
-    const carGlassMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.5 });
-    const carBaseGeom = new THREE.BoxGeometry(1.25, 0.42, 2.2);
-    const carCabinGeom = new THREE.BoxGeometry(1.05, 0.34, 1.15);
-    const carBase = new THREE.Mesh(carBaseGeom, carBodyMat);
-    carBase.position.set(2.35, 0.56, 3.85);
-    carBase.castShadow = true;
-    const carCabin = new THREE.Mesh(carCabinGeom, carGlassMat);
-    carCabin.position.set(2.35, 0.9, 3.78);
-    g.add(carBase, carCabin);
-    disposables.push(carBodyMat, carGlassMat, carBaseGeom, carCabinGeom);
-  }
-
-  // VIP Upgrade: Syrian Jasmine & Cypress Garden Planters
-  if (vipSet.has('garden')) {
-    const potMat = new THREE.MeshStandardMaterial({ color: 0x9a5b32, roughness: 0.85 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.8 });
-    const potGeom = new THREE.CylinderGeometry(0.32, 0.24, 0.42, 8);
-    const bushGeom = new THREE.ConeGeometry(0.45, 1.25, 8);
-    [-1.15, 1.15].forEach((px) => {
-      const pot = new THREE.Mesh(potGeom, potMat);
-      pot.position.set(px, 0.56, 3.25);
-      const bush = new THREE.Mesh(bushGeom, leafMat);
-      bush.position.set(px, 1.28, 3.25);
-      bush.castShadow = true;
-      g.add(pot, bush);
-    });
-    disposables.push(potMat, leafMat, potGeom, bushGeom);
-  }
-
   const signTex = createHouseSignTexture(
     house.instagramHandle,
-    hasGoldenGlow ? `⭐ بيت VIP · ${floors} طوابق` : 'اضغط للدخول والاستكشاف',
-    hasGoldenGlow ? '#fbbf24' : unifiedAccentHex,
+    'اكبس لتفوت ع البيت',
+    unifiedAccentHex,
     maxAnisotropy,
   );
   const signGeom = new THREE.PlaneGeometry(4.4, 1.35);

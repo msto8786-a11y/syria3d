@@ -9,54 +9,33 @@ export type GovernorateId =
   | 'latakia';
 
 export type HouseStyle = 'damascene' | 'aleppine' | 'coastal' | 'modern';
-export type VipUpgradeId = 'goldenGlow' | 'pool' | 'vipCar' | 'garden';
-export type AvatarOutfit = 'traditional-male' | 'casual-male' | 'hijab-female' | 'casual-female';
 export type BusinessCategory = 'restaurant' | 'cafe' | 'shop' | 'hotel';
 export type TimeOfDay = 'day' | 'sunset' | 'night';
+export type PaymentMethod = 'field_visit' | 'shamcash' | 'zaincash' | 'card';
+export type ReelPresetId = 'battle-arena' | 'house-spotlight' | 'neighborhood-tour';
 
-export interface AvatarConfig {
-  outfit: AvatarOutfit;
-  skinColor: string;
-  clothesColor: string;
+export interface BattleDropEntry {
+  id: string;
+  govId: GovernorateId;
+  actor: string;
+  points: number;
+  source: 'rally' | 'comment' | 'house';
+  ts: number;
 }
 
-export const DEFAULT_AVATAR_CONFIG: AvatarConfig = {
-  outfit: 'traditional-male',
-  skinColor: '#e5c298',
-  clothesColor: '#d97706',
-};
+export interface BattleRoundState {
+  roundId: string;
+  scores: Partial<Record<GovernorateId, number>>;
+  totalSoldiers: number;
+  recentDrops: BattleDropEntry[];
+}
 
-export const AVATAR_OUTFIT_LABELS: Record<AvatarOutfit, string> = {
-  'traditional-male': 'شروال وقمباز شامي',
-  'casual-male': 'كاجوال شباب',
-  'hijab-female': 'عباية وحجاب',
-  'casual-female': 'كاجوال بنات',
-};
-
-export const AVATAR_SKIN_TONES = [
-  { id: 'light', label: 'فاتح', hex: '#f3d6b6' },
-  { id: 'warm', label: 'حنطي', hex: '#e5c298' },
-  { id: 'olive', label: 'قمحي', hex: '#c69568' },
-  { id: 'deep', label: 'أسمر', hex: '#8d5d3c' },
-];
-
-export const AVATAR_CLOTHES_COLORS = [
-  '#d97706',
-  '#0f766e',
-  '#1d4ed8',
-  '#b91c1c',
-  '#6d28d9',
-  '#15803d',
-  '#1e293b',
-  '#f5f2eb',
-];
-
-export const VIP_UPGRADE_LABELS: Record<VipUpgradeId, string> = {
-  goldenGlow: 'قبة وإضاءة ذهبية',
-  pool: 'مسبح ونافورة',
-  vipCar: 'سيارة فخمة أمام البيت',
-  garden: 'حديقة ياسمين ونخيل',
-};
+export interface MapStatsSummary {
+  totalHouses: number;
+  housesByGov: Partial<Record<GovernorateId, number>>;
+  housesByHood: Record<string, number>;
+  topHouses: HouseRecord[];
+}
 
 export function getDamascusBattleRoundId(now = new Date()): string {
   const damascusMs = now.getTime() + 3 * 60 * 60 * 1000;
@@ -110,7 +89,6 @@ export interface HouseRecord {
   floors: number;
   plotIndex: number;
   welcomeNote?: string;
-  vipUpgrades?: VipUpgradeId[];
   followerConfirmed: boolean;
   isPublic: boolean;
   isSeed?: boolean;
@@ -142,7 +120,7 @@ export interface BusinessOrderRecord {
   ownerUid: string;
   contactPhone: string;
   amountUsd: number;
-  paymentMethod: 'card' | 'shamcash' | 'zaincash';
+  paymentMethod: PaymentMethod;
   cardLast4?: string;
   status: 'paid';
 }
@@ -171,8 +149,8 @@ export interface SiteConfig {
 }
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
-  siteTitle: 'سوريا 3D',
-  mapBannerText: 'اختر محافظتك على الخريطة واستكشف أشهر المعالم والأحياء السورية',
+  siteTitle: 'سوريتنا 3D',
+  mapBannerText: 'أهلاً وسهلاً بسوريتنا 3D · اختار محافظتك أو دوّر ع بيتك!',
   announcementText: '',
   officialInstagram: '@Syria3d.sy',
   adPackagePriceUsd: 25,
