@@ -1,4 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   ArrowRight,
   ArrowUp,
@@ -53,6 +54,7 @@ import {
   type MapStatsSummary,
   type PaymentMethod,
   type ReelPresetId,
+  type ReelTimelineSpec,
   type SiteConfig,
   type TimeOfDay,
 } from './data/syriaData';
@@ -91,6 +93,10 @@ import {
 } from './components/Syria3DViewport';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import type { GovernorateBattleRow } from './components/GovernorateBattleModal';
+import {
+  buildDefaultReelTimeline,
+  ReelBroadcastOverlay,
+} from './components/ReelBroadcastOverlay';
 import {
   isBrowserReelRecordingSupported,
   startAutomated916ReelRecording,
@@ -149,6 +155,12 @@ interface AutoShootParams {
   hoodId: string | null;
   handle: string | null;
   timeOfDay: TimeOfDay | null;
+  seekMode: boolean;
+  initialT: number;
+  nocap: boolean;
+  durationSec: number;
+  countOverride: number | null;
+  breaking: boolean;
 }
 
 function parseAutoShootParams(): AutoShootParams {
@@ -159,6 +171,12 @@ function parseAutoShootParams(): AutoShootParams {
     hoodId: null,
     handle: null,
     timeOfDay: null,
+    seekMode: false,
+    initialT: 0,
+    nocap: false,
+    durationSec: 22,
+    countOverride: null,
+    breaking: false,
   };
   if (typeof window === 'undefined') return empty;
   try {
@@ -166,7 +184,9 @@ function parseAutoShootParams(): AutoShootParams {
     if (params.get('autoshoot') !== '1') return empty;
     const rawPreset = params.get('preset');
     const preset: ReelPresetId =
-      rawPreset === 'house-spotlight' || rawPreset === 'neighborhood-tour'
+      rawPreset === 'growth-story' ||
+      rawPreset === 'house-spotlight' ||
+      rawPreset === 'neighborhood-tour'
         ? rawPreset
         : 'battle-arena';
     const rawGov = params.get('gov');
@@ -180,6 +200,18 @@ function parseAutoShootParams(): AutoShootParams {
     const timeOfDay: TimeOfDay | null =
       rawTime === 'day' || rawTime === 'sunset' || rawTime === 'night' ? rawTime : null;
     const handle = params.get('handle')?.trim().replace(/^@+/, '') || null;
+    const rawT = params.get('t');
+    const initialT = rawT !== null && Number.isFinite(Number(rawT)) ? Math.max(0, Number(rawT)) : 0;
+    const seekMode = params.get('seekmode') === '1' || rawT !== null;
+    const nocap = params.get('nocap') === '1' || params.has('nocap') && params.get('nocap') !== '0';
+    const rawDur = Number(params.get('dur') || params.get('duration') || 22);
+    const durationSec = Number.isFinite(rawDur) ? Math.max(6, Math.min(45, rawDur)) : 22;
+    const rawCount = params.get('count');
+    const countOverride =
+      rawCount !== null && Number.isFinite(Number(rawCount))
+        ? Math.max(0, Math.round(Number(rawCount)))
+        : null;
+    const breaking = params.get('breaking') === '1';
     return {
       enabled: true,
       preset,
@@ -187,6 +219,12 @@ function parseAutoShootParams(): AutoShootParams {
       hoodId: matchedHood,
       handle,
       timeOfDay,
+      seekMode,
+      initialT,
+      nocap,
+      durationSec,
+      countOverride,
+      breaking,
     };
   } catch {
     return empty;
@@ -324,11 +362,23 @@ function MainApp() {
   const [reelsMode, setReelsMode] = useState(false);
   const [reelPreset, setReelPreset] = useState<ReelPresetId>(() => autoShoot.preset);
   const [reelTriggerSeq, setReelTriggerSeq] = useState(0);
+  const [reelTime, setReelTime] = useState<number>(() => autoShoot.initialT);
+  const [customReelTimeline, setCustomReelTimeline] = useState<ReelTimelineSpec | null>(null);
   const [reelsFrameGuide, setReelsFrameGuide] = useState(true);
   const [reelsControlsHidden, setReelsControlsHidden] = useState(false);
   const [recordingPct, setRecordingPct] = useState<number | null>(null);
   const canvasElRef = useRef<HTMLCanvasElement | null>(null);
   const activeRecordingRef = useRef<ActiveReelRecording | null>(null);
+  const reelEngineApiRef = useRef<{
+    seekFrame: (t: number, dur?: number) => void;
+    isReady: () => boolean;
+  } | null>(null);
+  const handleReelEngineReady = useCallback(
+    (api: { seekFrame: (t: number, dur?: number) => void; isReady: () => boolean } | null) => {
+      reelEngineApiRef.current = api;
+    },
+    [],
+  );
 
   // Modals & cached user house
   const [showHouseForm, setShowHouseForm] = useState(false);
@@ -648,6 +698,99 @@ function MainApp() {
   );
   const activeNeighborhoodLabel =
     siteConfig.neighborhoodNames[activeNeighborhood.id] || activeNeighborhood.name;
+
+  const activeReelTimeline = useMemo<ReelTimelineSpec>(() => {
+    if (customReelTimeline) return customReelTimeline;
+    const leadName = leadingGovRow?.name || activeGov.name;
+    const runnerName =
+      battleStandings.find((r) => r.name !== leadName)?.name ||
+      (activeGovId === 'damascus' ? 'حلب' : 'دمشق');
+    const effectiveHouses =
+      autoShoot.countOverride !== null ? autoShoot.countOverride : Math.max(totalHousesCount, houses.length);
+    const effectiveSoldiers =
+      autoShoot.countOverride !== null
+        ? autoShoot.countOverride
+        : Math.max(battleRound.totalSoldiers, battleStandings.reduce((s, r) => s + r.totalScore, 0));
+    return buildDefaultReelTimeline({
+      preset: reelPreset,
+      duration: autoShoot.durationSec,
+      officialHandle: siteConfig.officialInstagram,
+      leadingGovName: leadName,
+      runnerUpGovName: runnerName,
+      activeGovName: activeGov.name,
+      neighborhoodName: activeNeighborhoodLabel,
+      totalHouses: effectiveHouses,
+      totalSoldiers: effectiveSoldiers,
+      focusHandle: autoShoot.handle,
+      breaking: autoShoot.breaking,
+    });
+  }, [
+    customReelTimeline,
+    leadingGovRow,
+    activeGov,
+    activeGovId,
+    battleStandings,
+    autoShoot.countOverride,
+    autoShoot.durationSec,
+    autoShoot.handle,
+    autoShoot.breaking,
+    totalHousesCount,
+    houses.length,
+    battleRound.totalSoldiers,
+    reelPreset,
+    siteConfig.officialInstagram,
+    activeNeighborhoodLabel,
+  ]);
+
+  const activeReelDurationRef = useRef(activeReelTimeline.duration);
+  activeReelDurationRef.current = activeReelTimeline.duration;
+
+  useEffect(() => {
+    if (!autoShoot.enabled) return;
+    const w = window as unknown as {
+      DUR?: number;
+      ready?: boolean;
+      seek?: (t: number) => void;
+      setReelTimeline?: (spec: ReelTimelineSpec) => void;
+      isReelSceneReady?: () => boolean;
+    };
+    w.DUR = activeReelTimeline.duration;
+    w.seek = (t: number) => {
+      const safeT = Math.max(0, Number.isFinite(t) ? t : 0);
+      flushSync(() => {
+        setReelTime(safeT);
+      });
+      reelEngineApiRef.current?.seekFrame(safeT, activeReelDurationRef.current);
+    };
+    w.setReelTimeline = (spec: ReelTimelineSpec) => {
+      const dur = Math.max(4, Math.min(60, Number(spec?.duration) || 22));
+      const normalized = { ...spec, duration: dur };
+      activeReelDurationRef.current = dur;
+      w.DUR = dur;
+      flushSync(() => {
+        setCustomReelTimeline(normalized);
+      });
+    };
+    w.isReelSceneReady = () => Boolean(reelEngineApiRef.current?.isReady());
+
+    // Sync window.ready once the 3D scene & fonts are mounted
+    let cancelled = false;
+    const checkReady = () => {
+      if (cancelled) return;
+      if (reelEngineApiRef.current?.isReady()) {
+        w.ready = true;
+        if (autoShoot.seekMode) {
+          reelEngineApiRef.current.seekFrame(autoShoot.initialT, activeReelDurationRef.current);
+        }
+      } else {
+        window.setTimeout(checkReady, 80);
+      }
+    };
+    checkReady();
+    return () => {
+      cancelled = true;
+    };
+  }, [autoShoot.enabled, autoShoot.seekMode, autoShoot.initialT, activeReelTimeline.duration]);
 
   const handleDropSoldier = useCallback(
     async (govId: GovernorateId, actorName?: string) => {
@@ -1153,6 +1296,9 @@ function MainApp() {
         reelsMode={isFilmingActive}
         reelPreset={reelPreset}
         reelTriggerSeq={reelTriggerSeq}
+        reelSeekMode={autoShoot.seekMode}
+        reelDurationSec={activeReelTimeline.duration}
+        onReelEngineReady={handleReelEngineReady}
         canvasRefCallback={handleCanvasRef}
         interiorTarget={interiorTarget}
         focusEntityId={focusEntityId}
@@ -1169,32 +1315,13 @@ function MainApp() {
         walkJoystickRef={walkJoystickRef}
       />
 
-      {/* CLI Auto-Shoot Clean Broadcast Overlay (?autoshoot=1 for scripts/record-reel.mjs) */}
+      {/* Deterministic Instagram 9:16 Safe-Zone Broadcast Overlay (?autoshoot=1) */}
       {autoShoot.enabled && (
-        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col items-center justify-between px-6 py-10 text-center">
-          <div className="flex flex-col items-center gap-2">
-            <div className="rounded-full border border-amber-400/70 bg-[#0b1220]/85 px-5 py-1.5 text-sm font-extrabold text-amber-300 shadow-2xl">
-              سوريتنا 3D · @{cleanOfficialIg}
-            </div>
-            <h1 className="font-display text-2xl font-extrabold text-white drop-shadow-[0_4px_14px_rgba(0,0,0,0.9)]">
-              {reelPreset === 'battle-arena'
-                ? leadingGovRow
-                  ? `⚔️ معركة المحافظات · المتصدّرة ${leadingGovRow.name}`
-                  : '⚔️ معركة المحافظات السورية الحية'
-                : reelPreset === 'house-spotlight' && autoShoot.handle
-                  ? `🏠 بيت @${autoShoot.handle}`
-                  : `✨ جولة في ${activeGov.name} · حي ${activeNeighborhoodLabel}`}
-            </h1>
-            <p className="text-sm font-bold text-amber-200 drop-shadow">
-              {reelPreset === 'battle-arena'
-                ? `${totalHousesCount} بيت سوري · ${battleRound.totalSoldiers} جندي اليوم`
-                : `${activeGov.landmarkName} · ${activeGov.name}`}
-            </p>
-          </div>
-          <div className="rounded-2xl border border-amber-400/55 bg-[#0b1220]/85 px-6 py-3 text-sm font-extrabold text-white shadow-2xl">
-            علّق باسم محافظتك على @{cleanOfficialIg} ليطلع بيتك!
-          </div>
-        </div>
+        <ReelBroadcastOverlay
+          currentTime={reelTime}
+          timeline={activeReelTimeline}
+          nocap={autoShoot.nocap}
+        />
       )}
 
       {/* Live Interactive Mini-Map inside Neighborhood */}

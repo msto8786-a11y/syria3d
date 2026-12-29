@@ -83,6 +83,11 @@ interface Syria3DViewportProps {
   reelsMode?: boolean;
   reelPreset?: ReelPresetId | null;
   reelTriggerSeq?: number;
+  reelSeekMode?: boolean;
+  reelDurationSec?: number;
+  onReelEngineReady?: (
+    api: { seekFrame: (t: number, dur?: number) => void; isReady: () => boolean } | null,
+  ) => void;
   canvasRefCallback?: (canvas: HTMLCanvasElement | null) => void;
   interiorTarget: SelectedInteriorTarget | null;
   focusEntityId: string | null;
@@ -296,6 +301,9 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
   reelsMode = false,
   reelPreset = null,
   reelTriggerSeq = 0,
+  reelSeekMode = false,
+  reelDurationSec = 22,
+  onReelEngineReady,
   canvasRefCallback,
   interiorTarget,
   focusEntityId,
@@ -329,6 +337,9 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     govBattleScores,
     reelsMode,
     reelPreset,
+    reelSeekMode,
+    reelDurationSec,
+    onReelEngineReady,
     canvasRefCallback,
     interiorTarget,
     focusEntityId,
@@ -353,6 +364,9 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     govBattleScores,
     reelsMode,
     reelPreset,
+    reelSeekMode,
+    reelDurationSec,
+    onReelEngineReady,
     canvasRefCallback,
     interiorTarget,
     focusEntityId,
@@ -374,6 +388,8 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
     zoomCamera: (dir: -1 | 1) => void;
     triggerJump: () => void;
     restartReelScript: () => void;
+    seekFrame: (t: number, dur?: number) => void;
+    isReady: () => boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -873,6 +889,9 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
           placeAvatarForWalking(0, 4.2, 0);
         }
       }
+      if (propsRef.current.reelSeekMode && engineRef.current) {
+        engineRef.current.seekFrame(lastSeekTime, propsRef.current.reelDurationSec || 22);
+      }
     };
 
     const flyToEntity = (entityId: string) => {
@@ -969,12 +988,210 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
       }
     };
 
+    let lastSeekTime = 0;
+
+    const smoothstep = (edge0: number, edge1: number, x: number) => {
+      const u = THREE.MathUtils.clamp((x - edge0) / Math.max(0.0001, edge1 - edge0), 0, 1);
+      return u * u * (3 - 2 * u);
+    };
+
+    const applyReelCameraAt = (tSec: number, durSec: number) => {
+      const dur = Math.max(4, durSec || propsRef.current.reelDurationSec || 22);
+      const p = THREE.MathUtils.clamp(tSec / dur, 0, 1);
+      const preset =
+        propsRef.current.reelPreset ||
+        (propsRef.current.sceneMode === 'map' ? 'battle-arena' : 'neighborhood-tour');
+
+      // Cinema portrait lens (fov 42) per syria3d-code-reels skill
+      if (Math.abs(camera.fov - 42) > 0.1) {
+        camera.fov = 42;
+        camera.updateProjectionMatrix();
+      }
+
+      if (preset === 'battle-arena' && propsRef.current.sceneMode === 'map') {
+        const leadGovId = propsRef.current.leadingGovId || propsRef.current.activeGovId || 'damascus';
+        const runnerUpId: GovernorateId = leadGovId === 'damascus' ? 'aleppo' : 'damascus';
+        const leadGov = getGovernorateById(leadGovId);
+        const runnerGov = getGovernorateById(runnerUpId);
+        const lx = leadGov.mapPos[0] * 1.38;
+        const lz = leadGov.mapPos[1] * 1.38;
+        const rx = runnerGov.mapPos[0] * 1.38;
+        const rz = runnerGov.mapPos[1] * 1.38;
+
+        // 4 smoothstep beats with controlled 18-48° arcs (never >55° per beat)
+        const b1 = smoothstep(0.0, 0.24, p);
+        const b2 = smoothstep(0.24, 0.56, p);
+        const b3 = smoothstep(0.56, 0.80, p);
+        const b4 = smoothstep(0.80, 1.0, p);
+
+        // Target path: Syria center -> #1 Leading Gov Crown -> #2 Challenger -> Wide Syria Hero
+        const tx =
+          THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(0, lx, b2), rx, b3),
+            0,
+            b4,
+          );
+        const ty =
+          THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(1.2, 2.4, b2), 2.0, b3),
+            1.2,
+            b4,
+          );
+        const tz =
+          THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(1.2, lz, b2), rz, b3),
+            1.4,
+            b4,
+          );
+
+        const radius =
+          THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(46, 38, b1), 17.5, b2),
+            THREE.MathUtils.lerp(20.5, 44, b4),
+            b3,
+          );
+        const height =
+          THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(36, 29, b1), 13.8, b2),
+            THREE.MathUtils.lerp(15.5, 34, b4),
+            b3,
+          );
+        // Gentle controlled orbit sweep (~0.45 rad + 0.65 rad + 0.40 rad + 0.35 rad across 4 beats)
+        const ang = -0.32 + b1 * 0.42 + b2 * 0.68 + b3 * 0.42 + b4 * 0.34;
+
+        controls.target.set(tx, ty, tz);
+        camera.position.set(tx + Math.sin(ang) * radius, height, tz + Math.cos(ang) * radius);
+        camera.lookAt(controls.target);
+        return;
+      }
+
+      if (preset === 'house-spotlight' && propsRef.current.sceneMode === 'neighborhood' && hoodHandle) {
+        const focusId = propsRef.current.focusEntityId || propsRef.current.houses[0]?.id || '';
+        const tr = focusId ? hoodHandle.plotTransforms.get(focusId) : undefined;
+        const hx = tr ? tr.pos.x : 0;
+        const hz = tr ? tr.pos.z : 0;
+        const baseRot = tr ? tr.rotY : 0;
+
+        const b1 = smoothstep(0.0, 0.28, p);
+        const b2 = smoothstep(0.28, 0.74, p);
+        const b3 = smoothstep(0.74, 1.0, p);
+
+        const rad = THREE.MathUtils.lerp(THREE.MathUtils.lerp(30, 13.8, b1), 11.8, b2) + b3 * 14.5;
+        const h = THREE.MathUtils.lerp(THREE.MathUtils.lerp(21, 6.8, b1), 5.6, b2) + b3 * 9.5;
+        // Slow readable 46° front orbit around doorway nameplate
+        const arcAng = baseRot - 0.36 + b1 * 0.16 + b2 * 0.78 + b3 * 0.32;
+
+        controls.target.set(hx, THREE.MathUtils.lerp(3.2, 3.8, b3), hz);
+        camera.position.set(hx + Math.sin(arcAng) * rad, h, hz + Math.cos(arcAng) * rad);
+        camera.lookAt(controls.target);
+        return;
+      }
+
+      if (preset === 'growth-story' && propsRef.current.sceneMode === 'neighborhood') {
+        const b1 = smoothstep(0.0, 0.24, p);
+        const b2 = smoothstep(0.24, 0.54, p);
+        const b3 = smoothstep(0.54, 0.78, p);
+        const b4 = smoothstep(0.78, 1.0, p);
+
+        // Beat 3 = slow low roof pass along central avenue so @username signs are readable
+        const passZ = THREE.MathUtils.lerp(18, -14, b3);
+        const tx = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0, 2.5, b2), 0, b4);
+        const tz = THREE.MathUtils.lerp(THREE.MathUtils.lerp(2, passZ, b2), 0, b4);
+        const rad =
+          THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(42, 30, b1), 16.5, b2),
+            13.2,
+            b3,
+          ) + b4 * 25;
+        const h =
+          THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(24, 16, b1), 9.2, b2),
+            7.4,
+            b3,
+          ) + b4 * 15.5;
+        const ang = -0.25 + b1 * 0.38 + b2 * 0.56 + b3 * 0.42 + b4 * 0.36;
+
+        controls.target.set(tx, THREE.MathUtils.lerp(3.4, 4.2, b4), tz);
+        camera.position.set(tx + Math.sin(ang) * rad, h, tz + Math.cos(ang) * rad);
+        camera.lookAt(controls.target);
+        return;
+      }
+
+      if (propsRef.current.sceneMode === 'neighborhood') {
+        // neighborhood-tour: smooth landmark -> street -> wide reveal
+        const b1 = smoothstep(0.0, 0.32, p);
+        const b2 = smoothstep(0.32, 0.68, p);
+        const b3 = smoothstep(0.68, 1.0, p);
+        const rad = THREE.MathUtils.lerp(THREE.MathUtils.lerp(36, 17, b1), 14.5, b2) + b3 * 22;
+        const h = THREE.MathUtils.lerp(THREE.MathUtils.lerp(18, 8.6, b1), 7.5, b2) + b3 * 13.5;
+        const ang = -0.2 + b1 * 0.55 + b2 * 0.72 + b3 * 0.48;
+        controls.target.set(0, 3.8, 0);
+        camera.position.set(Math.sin(ang) * rad, h, Math.cos(ang) * rad);
+        camera.lookAt(controls.target);
+        return;
+      }
+
+      const ang = -0.25 + p * 0.85;
+      controls.target.set(0, 1.2, 1.2);
+      camera.position.set(Math.sin(ang) * 42, 33, Math.cos(ang) * 42);
+      camera.lookAt(controls.target);
+    };
+
     const restartReelScript = () => {
       reelClock = 0;
+      lastSeekTime = 0;
       flyActive = false;
     };
 
-    engineRef.current = { rebuildWorld, updateLighting, flyToEntity, setWalkState, resetCameraView, zoomCamera, triggerJump, restartReelScript };
+    const isReady = () => {
+      const m = propsRef.current.sceneMode;
+      if (m === 'map') return Boolean(mapHandle);
+      if (m === 'neighborhood') return Boolean(hoodHandle);
+      return Boolean(interiorHandle);
+    };
+
+    const seekFrame = (t: number, dur?: number) => {
+      if (disposed) return;
+      const safeT = Math.max(0, Number.isFinite(t) ? t : 0);
+      const safeDur = dur && dur > 0 ? dur : propsRef.current.reelDurationSec || 22;
+      const stepDelta = safeT >= lastSeekTime ? Math.min(safeT - lastSeekTime, 0.25) : 1 / 30;
+      lastSeekTime = safeT;
+
+      flyActive = false;
+      cinematicActive = false;
+      controls.enabled = false;
+      controls.enableDamping = false;
+      humanHandle.root.visible = false;
+
+      if (mapHandle) {
+        mapHandle.updateAnimation(stepDelta, safeT);
+      }
+      if (hoodHandle) {
+        hoodHandle.updateAnimation(stepDelta, safeT);
+      }
+      if (interiorHandle?.updateAnimation) {
+        interiorHandle.updateAnimation(stepDelta, safeT);
+      }
+
+      applyReelCameraAt(safeT, safeDur);
+      renderer.render(scene, camera);
+      const gl = renderer.getContext();
+      gl.flush();
+    };
+
+    engineRef.current = {
+      rebuildWorld,
+      updateLighting,
+      flyToEntity,
+      setWalkState,
+      resetCameraView,
+      zoomCamera,
+      triggerJump,
+      restartReelScript,
+      seekFrame,
+      isReady,
+    };
+    propsRef.current.onReelEngineReady?.({ seekFrame, isReady });
     rebuildWorld();
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -1555,52 +1772,12 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
           }
         }
         if (propsRef.current.reelsMode) {
-          reelClock += delta;
-          const preset =
-            propsRef.current.reelPreset ||
-            (propsRef.current.sceneMode === 'map' ? 'battle-arena' : 'neighborhood-tour');
-          const cycle = (reelClock % 12) / 12;
-          const smoothStep = cycle * cycle * (3 - 2 * cycle);
-
-          if (preset === 'battle-arena' && propsRef.current.sceneMode === 'map') {
-            const leadGov = getGovernorateById(propsRef.current.leadingGovId || propsRef.current.activeGovId);
-            const lx = leadGov.mapPos[0] * 1.45;
-            const lz = leadGov.mapPos[1] * 1.45;
-            const diveWeight = Math.sin(cycle * Math.PI);
-            const tx = THREE.MathUtils.lerp(0, lx, diveWeight);
-            const tz = THREE.MathUtils.lerp(1.5, lz, diveWeight);
-            const radius = THREE.MathUtils.lerp(42, 16, diveWeight);
-            const height = THREE.MathUtils.lerp(36, 13.5, diveWeight);
-            const ang = -0.35 + smoothStep * Math.PI * 1.45;
-
-            controls.target.set(tx, 2.2 * diveWeight + 1.0, tz);
-            camera.position.set(tx + Math.sin(ang) * radius, height, tz + Math.cos(ang) * radius);
-          } else if (preset === 'house-spotlight' && propsRef.current.sceneMode === 'neighborhood' && hoodHandle) {
-            const focusId = propsRef.current.focusEntityId || propsRef.current.houses[0]?.id || '';
-            const tr = focusId ? hoodHandle.plotTransforms.get(focusId) : undefined;
-            const hx = tr ? tr.pos.x : 0;
-            const hz = tr ? tr.pos.z : 0;
-            const baseRot = tr ? tr.rotY : 0;
-            const reveal = Math.sin(cycle * Math.PI);
-            const arcAng = baseRot + (cycle - 0.5) * 2.1;
-            const rad = THREE.MathUtils.lerp(24, 11.5, reveal);
-            const h = THREE.MathUtils.lerp(16, 6.2, reveal);
-
-            controls.target.set(hx, 3.6, hz);
-            camera.position.set(hx + Math.sin(arcAng) * rad, h, hz + Math.cos(arcAng) * rad);
-          } else if (propsRef.current.sceneMode === 'neighborhood') {
-            const ang = cycle * Math.PI * 2;
-            const rad = 34 - Math.sin(cycle * Math.PI) * 12;
-            const h = 15 + Math.cos(cycle * Math.PI * 2) * 5;
-            controls.target.set(0, 4.2, 0);
-            camera.position.set(Math.sin(ang) * rad, h, Math.cos(ang) * rad);
-          } else if (!flyActive) {
-            const offset = camera.position.clone().sub(controls.target);
-            offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.24 * delta);
-            camera.position.copy(controls.target).add(offset);
-          }
+          const dur = Math.max(8, propsRef.current.reelDurationSec || 22);
+          reelClock = (reelClock + delta) % dur;
+          applyReelCameraAt(reelClock, dur);
+        } else {
+          controls.update();
         }
-        controls.update();
       }
 
       const poseRef = propsRef.current.playerPoseRef;
@@ -1614,14 +1791,22 @@ export const Syria3DViewport: React.FC<Syria3DViewportProps> = ({
 
       renderer.render(scene, camera);
 
-      if (isSoftwareGl) afterDraw(tick);
-      else frameId = requestAnimationFrame(tick);
+      if (!propsRef.current.reelSeekMode) {
+        if (isSoftwareGl) afterDraw(tick);
+        else frameId = requestAnimationFrame(tick);
+      }
     }
 
-    tick();
+    if (propsRef.current.reelSeekMode) {
+      // Deterministic seekMode: render initial frame 0 once and wait for explicit window.seek(t) calls
+      seekFrame(0, propsRef.current.reelDurationSec || 22);
+    } else {
+      tick();
+    }
 
     return () => {
       disposed = true;
+      propsRef.current.onReelEngineReady?.(null);
       propsRef.current.canvasRefCallback?.(null);
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);

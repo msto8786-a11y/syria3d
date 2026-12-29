@@ -12,7 +12,31 @@ export type HouseStyle = 'damascene' | 'aleppine' | 'coastal' | 'modern';
 export type BusinessCategory = 'restaurant' | 'cafe' | 'shop' | 'hotel';
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type PaymentMethod = 'field_visit' | 'shamcash' | 'zaincash' | 'card';
-export type ReelPresetId = 'battle-arena' | 'house-spotlight' | 'neighborhood-tour';
+export type ReelPresetId = 'battle-arena' | 'growth-story' | 'house-spotlight' | 'neighborhood-tour';
+
+export interface ReelBeatSpec {
+  start: number;
+  end: number;
+  bigWord?: string;
+  caption?: string;
+  highlight?: string;
+  breaking?: boolean;
+  counterLabel?: string;
+  counterFrom?: number;
+  counterTo?: number;
+  counterSuffix?: string;
+}
+
+export interface ReelTimelineSpec {
+  duration: number;
+  officialHandle?: string;
+  badgeText?: string;
+  ctaText?: string;
+  endCardStart?: number;
+  endCardHeadline?: string;
+  endCardSubline?: string;
+  beats: ReelBeatSpec[];
+}
 
 export interface BattleDropEntry {
   id: string;

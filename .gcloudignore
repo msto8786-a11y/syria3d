@@ -16,3 +16,5 @@ coverage/
 .admin-credentials.json
 security_spec.md
 bun.lock
+reels-output/
+scripts/
